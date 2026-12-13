@@ -27,6 +27,9 @@ internal static class UserDidSelector
         int? lineIndex = null,
         string? primaryExtensionPattern = null,
         string? primaryExtensionRoutePartitionName = null,
+        string? currentOwnerUserId = null,
+        string? currentLinePattern = null,
+        string? currentLineRoutePartitionName = null,
         bool allowInventoryFallback = true)
     {
         var primaryExtension = UserDidStore.NormalizeUserExtension(primaryExtensionPattern);
@@ -34,6 +37,12 @@ internal static class UserDidSelector
             UserDidStore.NormalizeUserExtension(telephoneNumber);
         if (assignedExtension is not null)
         {
+            var currentLineBelongsToUser =
+                string.Equals(currentOwnerUserId, userId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(
+                    UserDidStore.NormalizeUserExtension(currentLinePattern),
+                    assignedExtension,
+                    StringComparison.Ordinal);
             var matches = inventory
                 .Where(did => did.Pattern.Equals(assignedExtension, StringComparison.Ordinal))
                 .ToArray();
@@ -47,10 +56,11 @@ internal static class UserDidSelector
             return new UserDidSelection(
                 assignedDid with
                 {
-                    RoutePartitionName = primaryExtension is null
-                        ? assignedDid.RoutePartitionName
-                        : Normalize(primaryExtensionRoutePartitionName) ??
-                            assignedDid.RoutePartitionName,
+                    RoutePartitionName = Normalize(primaryExtensionRoutePartitionName) ??
+                        (currentLineBelongsToUser
+                            ? Normalize(currentLineRoutePartitionName)
+                            : null) ??
+                        assignedDid.RoutePartitionName,
                 },
                 UsesInventoryFallback: false);
         }

@@ -382,7 +382,10 @@ static async ValueTask<ModuleCommandOutcome> ProvisionAsync(ModuleContext contex
             var reviewUser = await RequireUserAsync(cucm, reviewState.UserId, context.CancellationToken);
             var reviewDid = await RequireAvailableUserDidForUserAsync(context, reviewUser);
             return ModuleCommandResult.Render(new ModuleTableResponse(
-                "Review phone provisioning",
+                PhoneOwnershipPolicy.ReviewTitle(
+                    "Review phone provisioning",
+                    reviewState.PreviousOwnerUserName,
+                    reviewState.UserId),
                 ["PHONE", "MODE", "PRODUCT", "DEVICE POOL", "USER", "USER DN", "OWNER ACTION"],
                 [
                     new ModuleTableRow(
@@ -1422,7 +1425,10 @@ static async ValueTask<ModuleCommandOutcome> UsersAsync(ModuleContext context)
                 reviewPhoneName,
                 StringComparer.OrdinalIgnoreCase);
             return ModuleCommandResult.Render(new ModuleTableResponse(
-                "Review user phone assignment",
+                PhoneOwnershipPolicy.ReviewTitle(
+                    "Review user phone assignment",
+                    phone.OwnerUserName,
+                    reviewUserId),
                 ["USER", "USER DN", "PARTITION", "PHONE", "SLOT", "CURRENT", "ASSOCIATION", "DN ACTION", "OWNER ACTION"],
                 [
                     new ModuleTableRow(
@@ -1666,15 +1672,7 @@ static async Task<CucmUser> RequireUserAsync(
 // Describes what will happen to a phone's current owner when it's (re)assigned to userId,
 // for display on review screens before the user confirms with Ctrl+Enter/Cmd+Enter.
 static string OwnerActionLabel(string? currentOwner, string userId)
-{
-    if (string.IsNullOrWhiteSpace(currentOwner))
-    {
-        return "Set new owner";
-    }
-    return currentOwner.Equals(userId, StringComparison.OrdinalIgnoreCase)
-        ? "Keep current owner"
-        : $"Replace '{currentOwner}'";
-}
+    => PhoneOwnershipPolicy.ActionLabel(currentOwner, userId);
 
 // Removes a phone from a previous owner's associated devices after it has been reassigned to
 // a new owner in CUCM, so the old owner doesn't retain a stale device association.
@@ -2473,7 +2471,10 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
         }
         if (context.Arguments is ["classroom", var classroomPhoneName])
         {
-            _ = await RequirePhoneAsync(cucm, classroomPhoneName, context.CancellationToken);
+            var classroomPhone = await RequirePhoneAsync(
+                cucm,
+                classroomPhoneName,
+                context.CancellationToken);
             var classroomDids = await new UserDidStore(context.DataDirectory).LoadAsync(context.CancellationToken);
             var classroomUserRows = new List<ModuleTableRow>();
             await foreach (var user in cucm.ListUsersAsync(cancellationToken: context.CancellationToken))
@@ -2486,13 +2487,24 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 string status;
                 try
                 {
+                    var assignedExtension = UserDidStore.NormalizeUserExtension(
+                        user.PrimaryExtension?.Pattern) ??
+                        UserDidStore.NormalizeUserExtension(user.TelephoneNumber);
+                    var currentUserLine = classroomPhone.Lines.FirstOrDefault(line =>
+                        string.Equals(
+                            UserDidStore.NormalizeUserExtension(line.Pattern),
+                            assignedExtension,
+                            StringComparison.Ordinal));
                     selection = UserDidSelector.Select(
                         classroomDids,
                         user.TelephoneNumber,
                         user.UserId,
                         classroomPhoneName,
                         primaryExtensionPattern: user.PrimaryExtension?.Pattern,
-                        primaryExtensionRoutePartitionName: user.PrimaryExtension?.RoutePartitionName);
+                        primaryExtensionRoutePartitionName: user.PrimaryExtension?.RoutePartitionName,
+                        currentOwnerUserId: classroomPhone.OwnerUserName,
+                        currentLinePattern: currentUserLine?.Pattern,
+                        currentLineRoutePartitionName: currentUserLine?.RoutePartitionName);
                     status = selection.UsesInventoryFallback
                         ? "Ready (unused DN fallback)"
                         : "Ready (assigned user DN)";
@@ -2516,12 +2528,15 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
         if (context.Arguments is
             ["classroom-user", var classroomUserPhoneName, var classroomUserId])
         {
-            _ = await RequirePhoneAsync(cucm, classroomUserPhoneName, context.CancellationToken);
+            var phone = await RequirePhoneAsync(
+                cucm,
+                classroomUserPhoneName,
+                context.CancellationToken);
             var user = await RequireUserAsync(cucm, classroomUserId, context.CancellationToken);
             _ = await SelectUserDidForPhoneAsync(
                 context,
                 user,
-                classroomUserPhoneName);
+                phone);
             var buildingPatterns = await RequireBuildingPatternsAsync(context);
             return ModuleCommandResult.Render(new ModuleTableResponse(
                 $"Select a room location for {classroomUserPhoneName}",
@@ -2547,12 +2562,15 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 var classroomBuildingCode,
             ])
         {
-            _ = await RequirePhoneAsync(cucm, classroomRoomPhoneName, context.CancellationToken);
+            var phone = await RequirePhoneAsync(
+                cucm,
+                classroomRoomPhoneName,
+                context.CancellationToken);
             var user = await RequireUserAsync(cucm, classroomRoomUserId, context.CancellationToken);
             _ = await SelectUserDidForPhoneAsync(
                 context,
                 user,
-                classroomRoomPhoneName);
+                phone);
             _ = RequireBuildingPattern(
                 await RequireBuildingPatternsAsync(context),
                 classroomBuildingCode);
@@ -4216,18 +4234,23 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
     var userDidSelection = await SelectUserDidForPhoneAsync(
         context,
         user,
-        phoneName,
+        phone,
         layout.UserLineIndex);
-    var userDirectoryNumber = await cucm.GetDirectoryNumberAsync(
-        userDidSelection.Did.Pattern,
-        userDidSelection.Did.RoutePartitionName,
-        context.CancellationToken);
     var userDidDefaults = await LoadModuleDefaultsAsync(context);
+    var selectedUserPartition = DirectoryNumberLookup.ResolveRoutePartition(
+        userDidSelection.Did.RoutePartitionName,
+        userDidDefaults.Partition);
+    var userDirectoryNumber = await DirectoryNumberLookup.GetForPhoneLineAsync(
+        cucm,
+        userDidSelection.Did.Pattern,
+        selectedUserPartition,
+        phone,
+        layout.UserLineIndex,
+        context.CancellationToken);
     var userDid = userDidSelection.Did with
     {
         RoutePartitionName = userDirectoryNumber?.RoutePartitionName ??
-            userDidSelection.Did.RoutePartitionName ??
-            Normalize(userDidDefaults.Partition),
+            selectedUserPartition,
         Description = userDidSelection.Did.Description ??
             $"{userDidDefaults.DescriptionPrefix ?? "User DID"} " +
             userDidSelection.Did.Pattern,
@@ -4283,19 +4306,25 @@ static string RequireModuleDefault(string? value, string key) =>
 static async Task<UserDidSelection> SelectUserDidForPhoneAsync(
     ModuleContext context,
     CucmUser user,
-    string phoneName,
+    CucmPhone phone,
     int? lineIndex = null)
 {
     var inventory = await new UserDidStore(context.DataDirectory)
         .LoadAsync(context.CancellationToken);
+    var currentLine = lineIndex is null
+        ? null
+        : phone.Lines.FirstOrDefault(line => line.Index == lineIndex);
     return UserDidSelector.Select(
         inventory,
         user.TelephoneNumber,
         user.UserId,
-        phoneName,
+        phone.Name,
         lineIndex,
         user.PrimaryExtension?.Pattern,
         user.PrimaryExtension?.RoutePartitionName,
+        phone.OwnerUserName,
+        currentLine?.Pattern,
+        currentLine?.RoutePartitionName,
         allowInventoryFallback: false);
 }
 

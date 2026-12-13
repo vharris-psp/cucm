@@ -38,6 +38,43 @@ public sealed class UserDidStoreTests : IDisposable
     }
 
     [Fact]
+    public void SelectorUsesCurrentLinePartitionForSameOwnerAndExtension()
+    {
+        var selection = UserDidSelector.Select(
+            [],
+            "2112",
+            "vharris",
+            primaryExtensionPattern: "1205",
+            currentOwnerUserId: "VHARRIS",
+            currentLinePattern: "1205",
+            currentLineRoutePartitionName: "AllPhones");
+
+        Assert.Equal("1205", selection.Did.Pattern);
+        Assert.Equal("AllPhones", selection.Did.RoutePartitionName);
+        Assert.False(selection.UsesInventoryFallback);
+    }
+
+    [Theory]
+    [InlineData("other-user", "1205")]
+    [InlineData("vharris", "9999")]
+    public void SelectorDoesNotBorrowCurrentLinePartitionForDifferentOwnershipOrPattern(
+        string currentOwner,
+        string currentPattern)
+    {
+        var selection = UserDidSelector.Select(
+            [],
+            "2112",
+            "vharris",
+            primaryExtensionPattern: "1205",
+            currentOwnerUserId: currentOwner,
+            currentLinePattern: currentPattern,
+            currentLineRoutePartitionName: "WrongPartition");
+
+        Assert.Equal("1205", selection.Did.Pattern);
+        Assert.Null(selection.Did.RoutePartitionName);
+    }
+
+    [Fact]
     public void SelectorUsesUnusedInventoryOnlyWhenUserHasNoAssignedDn()
     {
         var selection = UserDidSelector.Select(
