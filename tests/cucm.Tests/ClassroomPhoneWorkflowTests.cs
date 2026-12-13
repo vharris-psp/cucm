@@ -564,6 +564,47 @@ public sealed class ClassroomPhoneWorkflowTests
     }
 
     [Fact]
+    public async Task ExistingUserDnInDefaultPartitionIsAssignedWithoutCreatingIt()
+    {
+        var input = CreateInput();
+        var phone = input.Phone with { OwnerUserName = input.User.UserId, Lines = [] };
+        var handler = new RecordingCucmHandler(
+            """
+            <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
+              <soapenv:Body>
+                <getLineResponse><return><line uuid="existing-uuid">
+                  <pattern>1234</pattern>
+                  <routePartitionName>AllPhones</routePartitionName>
+                </line></return></getLineResponse>
+              </soapenv:Body>
+            </soapenv:Envelope>
+            """);
+        using var cucm = CreateCucm(handler);
+        var partition = DirectoryNumberLookup.ResolveRoutePartition(null, " AllPhones ");
+
+        var existing = await DirectoryNumberLookup.GetForPhoneLineAsync(
+            cucm, "1234", partition, phone, 2, CancellationToken.None);
+        var plan = ClassroomPhonePlanner.Create(input with
+        {
+            Phone = phone,
+            PreviousOwner = null,
+            UserDid = input.UserDid with { RoutePartitionName = partition },
+            UserDirectoryNumber = existing,
+        });
+        var writer = new RecordingWriter();
+        await ClassroomPhoneExecutor.ExecuteAsync(plan, writer);
+
+        var request = XDocument.Parse(handler.RequestBody!);
+        Assert.Equal("AllPhones", request.Descendants().Single(
+            element => element.Name.LocalName == "routePartitionName").Value);
+        Assert.NotNull(existing);
+        Assert.Equal("AllPhones", plan.UserLine.RoutePartitionName);
+        Assert.False(plan.UserLine.CreateDirectoryNumber);
+        Assert.True(plan.UserLine.AssignLine);
+        Assert.DoesNotContain("create-User", writer.Calls);
+    }
+
+    [Fact]
     public void RoomOnlyScopeExcludesEveryUserLineOperationAndAssociation()
     {
         var plan = ClassroomPhonePlanner.Create(

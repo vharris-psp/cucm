@@ -1,0 +1,13 @@
+<Project>
+  <!-- Resolve the same pinned source projects once across the module and its SDK. -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'VSharp'">
+    <ProjectReference Remove="$(VTProjectSdkRoot)/dotnet/src/Vt.ProjectSdk/Vt.ProjectSdk.csproj" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory).vt/sdk/dotnet/src/Vt.ProjectSdk/Vt.ProjectSdk.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'Vt.ModuleSdk'">
+    <ProjectReference Remove="../../../.vt/sdk/dotnet/src/Vt.ProjectSdk/Vt.ProjectSdk.csproj" />
+    <ProjectReference Remove="../../../libs/VSharp/VSharp.csproj" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory).vt/sdk/dotnet/src/Vt.ProjectSdk/Vt.ProjectSdk.csproj" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)libs/VSharp/VSharp.csproj" />
+  </ItemGroup>
+</Project>

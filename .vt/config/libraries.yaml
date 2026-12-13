@@ -6,14 +6,14 @@ libraries:
     path: libs/VSharp
     upstream_branch: main
     work_branch: vt/cucm
-    base_commit: 31d31db9c7f75f7bb34a0ff4d733e2a7d8d77b89
-    version: 1.5.14
+    base_commit: c8b554f48365973701a8b9079f41a05387f38991
+    version: 1.7.0
   VTModuleSDK:
     repository: vharris-psp/VTModuleSDK
     url: https://github.com/vharris-psp/VTModuleSDK.git
     path: libs/VTModuleSDK
     upstream_branch: main
     work_branch: vt/cucm
-    base_commit: 1526461384ef13e9c51b5318fbfe56850a55409e
-    version: 1.5.0
+    base_commit: 465b4bfb1f4f40b3405d3c4d5727368dece4e637
+    version: 1.7.0
 ...

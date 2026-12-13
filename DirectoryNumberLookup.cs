@@ -1,3 +1,4 @@
+using System.Xml;
 using VSharp.Cucm;
 using VSharp.Cucm.Models;
 
@@ -26,14 +27,35 @@ internal static class DirectoryNumberLookup
         catch (InvalidOperationException exception)
         {
             var matches = new List<CucmDirectoryNumber>();
-            await foreach (var candidate in cucm.ListDirectoryNumbersAsync(
-                cancellationToken: cancellationToken,
-                routePartitionName: routePartitionName))
+            try
             {
-                if (string.Equals(candidate.Pattern, pattern, StringComparison.Ordinal))
+                await foreach (var candidate in cucm.ListDirectoryNumbersAsync(
+                    cancellationToken: cancellationToken,
+                    routePartitionName: routePartitionName))
                 {
-                    matches.Add(candidate);
+                    if (string.Equals(candidate.Pattern, pattern, StringComparison.Ordinal))
+                    {
+                        matches.Add(candidate);
+                    }
                 }
+            }
+            catch (Exception diagnosticException) when (
+                diagnosticException is HttpRequestException or IOException or XmlException ||
+                diagnosticException is InvalidOperationException axlException &&
+                axlException.Message.StartsWith("CUCM AXL ", StringComparison.Ordinal))
+            {
+                var failure = new InvalidOperationException(
+                    FormatFailure(
+                        pattern,
+                        routePartitionName,
+                        phone,
+                        lineIndex,
+                        matches,
+                        exception.Message,
+                        diagnosticException.Message),
+                    exception);
+                failure.Data["ListLineDiagnosticException"] = diagnosticException;
+                throw failure;
             }
 
             throw new InvalidOperationException(
@@ -54,7 +76,8 @@ internal static class DirectoryNumberLookup
         CucmPhone phone,
         int lineIndex,
         IReadOnlyList<CucmDirectoryNumber> matches,
-        string failure)
+        string failure,
+        string? diagnosticFailure = null)
     {
         var currentLine = phone.Lines.FirstOrDefault(line => line.Index == lineIndex);
         var requestedPartition = Display(routePartitionName);
@@ -62,7 +85,9 @@ internal static class DirectoryNumberLookup
             $"Phone '{Display(phone.Name)}' (UUID '{Display(phone.Uuid)}') line {lineIndex} " +
             $"currently uses pattern '{Display(currentLine?.Pattern)}' in partition " +
             $"'{Display(currentLine?.RoutePartitionName)}'.";
-        var matchContext = matches.Count == 0
+        var matchContext = diagnosticFailure is not null
+            ? $"CUCM listLine diagnostic failed: {diagnosticFailure}."
+            : matches.Count == 0
             ? "CUCM listLine returned no exact matching DNs."
             : "CUCM exact matches: " + string.Join(
                 "; ",
