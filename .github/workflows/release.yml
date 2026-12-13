@@ -87,7 +87,7 @@ jobs:
 
   build-macos-unsigned:
     name: Build unsigned osx-arm64
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
         with:
