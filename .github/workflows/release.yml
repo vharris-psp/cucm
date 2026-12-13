@@ -32,6 +32,14 @@ jobs:
         run: |
           echo "vsharp=$(git rev-parse HEAD:libs/VSharp)" >> "$GITHUB_OUTPUT"
           echo "sdk=$(git rev-parse HEAD:libs/VTModuleSDK)" >> "$GITHUB_OUTPUT"
+          echo "project_sdk=$(git rev-parse HEAD:.vt/sdk)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: vharris-psp/VTProjectSDK
+          ref: ${{ steps.sources.outputs.project_sdk }}
+          path: .vt/sdk
+          ssh-key: ${{ secrets.VTPROJECTSDK_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: actions/checkout@v5
         with:
           repository: vharris-psp/VSharp
@@ -90,6 +98,14 @@ jobs:
         run: |
           echo "vsharp=$(git rev-parse HEAD:libs/VSharp)" >> "$GITHUB_OUTPUT"
           echo "sdk=$(git rev-parse HEAD:libs/VTModuleSDK)" >> "$GITHUB_OUTPUT"
+          echo "project_sdk=$(git rev-parse HEAD:.vt/sdk)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: vharris-psp/VTProjectSDK
+          ref: ${{ steps.sources.outputs.project_sdk }}
+          path: .vt/sdk
+          ssh-key: ${{ secrets.VTPROJECTSDK_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: actions/checkout@v5
         with:
           repository: vharris-psp/VSharp
