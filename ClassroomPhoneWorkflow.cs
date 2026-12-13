@@ -18,6 +18,18 @@ internal static class ClassroomConfiguration
 
 internal static class ClassroomWorkflowNavigation
 {
+    internal const string SharedRoomIdentity = "__shared_room__";
+
+    internal static IReadOnlyList<string> SharedRoom(string phoneName) =>
+        ["phones", "shared-room", phoneName];
+
+    internal static IReadOnlyList<string> SharedRoomBuilding(string phoneName, string buildingCode) =>
+        ["phones", "shared-room-number", phoneName, buildingCode];
+
+    internal static IReadOnlyList<string> SharedRoomReview(
+        string phoneName, string buildingCode, string roomNumber) =>
+        ["phones", "classroom-review", phoneName, SharedRoomIdentity, buildingCode, roomNumber, "shared"];
+
     internal static IReadOnlyList<string> SelectTemplate(string phoneName) =>
         ["phones", "template", phoneName];
 
@@ -53,7 +65,8 @@ internal static class ClassroomWorkflowNavigation
     internal static IReadOnlyList<string> Save(ClassroomPhonePlan plan) =>
         [
             "phones", "classroom-apply", plan.PhoneName, plan.UserId, plan.BuildingCode,
-            plan.RoomNumber, ClassroomApplyScopes.ToToken(plan.Scope), plan.Fingerprint,
+            plan.RoomNumber, plan.UserLine is null ? "shared" : ClassroomApplyScopes.ToToken(plan.Scope),
+            plan.Fingerprint,
         ];
 }
 
@@ -84,6 +97,7 @@ internal static class ClassroomApplyScopes
     {
         BothToken => ClassroomApplyScope.Both,
         RoomOnlyToken => ClassroomApplyScope.RoomOnly,
+        "shared" => ClassroomApplyScope.RoomOnly,
         UserOnlyToken => ClassroomApplyScope.UserOnly,
         _ => throw new InvalidOperationException($"Unknown classroom apply scope '{token}'."),
     };
@@ -146,6 +160,19 @@ internal sealed record ClassroomPhoneChange(
     string Target,
     string Action);
 
+internal static class ClassroomReview
+{
+    internal static string FormatAction(ClassroomPhoneChange change)
+    {
+        var action = change.Action;
+        var changesValue = action is "Update" or "Assign" or "Create and assign" or "Create value" or
+            "Set owner" or "Set" or "Add" or "Remove" or "Record" or "Update BLF" ||
+            action.StartsWith("Update BLF;", StringComparison.Ordinal) ||
+            action.StartsWith("Reapply BLF; remove ", StringComparison.Ordinal);
+        return changesValue ? $"CHANGED: {action}" : action;
+    }
+}
+
 internal sealed record ClassroomPhonePlan(
     string PhoneName,
     string UserId,
@@ -155,7 +182,7 @@ internal sealed record ClassroomPhonePlan(
     string DevicePoolName,
     string LocationName,
     string PhoneTemplateName,
-    ClassroomLinePlan UserLine,
+    ClassroomLinePlan? UserLine,
     ClassroomLinePlan RoomLine,
     ClassroomSpeedDialPlan? AllCallSpeedDial,
     string? UserDidInventoryRoutePartitionName,
@@ -175,8 +202,8 @@ internal sealed record ClassroomPhonePlan(
 
 internal sealed record ClassroomPhonePlanInput(
     CucmPhone Phone,
-    CucmUser User,
-    UserDid UserDid,
+    CucmUser? User,
+    UserDid? UserDid,
     bool UserDidUsesInventoryFallback,
     CucmDirectoryNumber? UserDirectoryNumber,
     CucmDirectoryNumber? RoomDirectoryNumber,
@@ -186,11 +213,12 @@ internal sealed record ClassroomPhonePlanInput(
     string BuildingCode,
     string RoomNumber,
     LineTemplate RoomTemplate,
-    LineTemplate UserTemplate,
+    LineTemplate? UserTemplate,
     ClassroomApplyScope Scope = ClassroomApplyScope.Both,
     string? UserForwardCallingSearchSpaceName = null,
     string? UserCallingSearchSpaceActivationPolicy = null,
-    int? UserNoAnswerRingDurationSeconds = null);
+    int? UserNoAnswerRingDurationSeconds = null,
+    bool SharedRoom = false);
 
 internal static class ClassroomAllCallResolver
 {
@@ -281,7 +309,7 @@ internal static class ClassroomPhonePlanner
                 "'template-compliance-policies'.");
         }
         if (speedDialSlots.Length == 1 &&
-            (speedDialSlots[0] == userSlots[0] || speedDialSlots[0] == roomSlots[0]))
+            (userSlots.Contains(speedDialSlots[0]) || speedDialSlots[0] == roomSlots[0]))
         {
             throw new InvalidOperationException(
                 $"Phone button template '{normalized}' has a 'speeddial' slot at the same index as its " +
@@ -289,7 +317,8 @@ internal static class ClassroomPhonePlanner
         }
 
         return new ClassroomTemplateLayout(
-            normalized, userSlots[0], roomSlots[0], speedDialSlots.Length == 1 ? speedDialSlots[0] : null);
+            normalized, userSlots[0], roomSlots[0],
+            speedDialSlots.Length == 1 ? speedDialSlots[0] : null);
     }
 
     internal static ClassroomPhonePlan Create(ClassroomPhonePlanInput input)
@@ -297,8 +326,19 @@ internal static class ClassroomPhonePlanner
         ArgumentNullException.ThrowIfNull(input);
         var phoneName = Normalize(input.Phone.Name) ??
             throw new InvalidOperationException("The selected CUCM phone has no name.");
-        var userId = Normalize(input.User.UserId) ??
-            throw new InvalidOperationException("The selected CUCM user has no user ID.");
+        var sharedRoom = input.SharedRoom;
+        if (sharedRoom && input.Scope != ClassroomApplyScope.RoomOnly)
+        {
+            throw new InvalidOperationException("Shared Room requires room-only scope.");
+        }
+        var userId = sharedRoom
+            ? ClassroomWorkflowNavigation.SharedRoomIdentity
+            : Normalize(input.User?.UserId) ??
+                throw new InvalidOperationException("The selected CUCM user has no user ID.");
+        if (!sharedRoom && (input.UserDid is null || input.UserTemplate is null))
+        {
+            throw new InvalidOperationException("The classroom flow requires a user DN and user line template.");
+        }
         if (!PhoneConfigurationChecks.IsRoomNumber(input.RoomNumber))
         {
             throw new InvalidOperationException(
@@ -331,7 +371,31 @@ internal static class ClassroomPhonePlanner
         var layout = ResolveTemplateLayout(
             buildingPattern.PhoneTemplateName ?? input.Phone.PhoneTemplateName,
             input.CompliancePolicies);
-        ValidateLineTemplates(input.RoomTemplate, input.UserTemplate);
+        if (sharedRoom)
+        {
+            if (!EqualsValue(input.Phone.PhoneTemplateName, layout.PhoneTemplateName) &&
+                input.Phone.Lines.Any(line =>
+                    line.Index != layout.RoomLineIndex && !string.IsNullOrWhiteSpace(line.Pattern)))
+            {
+                throw new InvalidOperationException(
+                    "Shared Room will not change the phone button template while other line appearances " +
+                    "are present. Review those lines and the template change separately.");
+            }
+            var occupiedRoomSlot = input.Phone.Lines.FirstOrDefault(line =>
+                line.Index == layout.RoomLineIndex && !string.IsNullOrWhiteSpace(line.Pattern));
+            if (occupiedRoomSlot is not null &&
+                (!string.Equals(occupiedRoomSlot.Pattern, input.RoomNumber, StringComparison.Ordinal) ||
+                 !string.Equals(
+                     occupiedRoomSlot.RoutePartitionName,
+                     buildingPattern.RoutePartitionName,
+                     StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidOperationException(
+                    $"Shared Room will not replace the existing line at slot {layout.RoomLineIndex}. " +
+                    "Review and unassign that line separately before continuing.");
+            }
+        }
+        ValidateLineTemplates(input.RoomTemplate, input.UserTemplate, sharedRoom);
         var roomTemplate = CreateClassroomRoomTemplate(input.RoomTemplate) with
         {
             ExternalPhoneNumberMask = Normalize(buildingPattern.RoomExternalPhoneNumberMask),
@@ -342,17 +406,17 @@ internal static class ClassroomPhonePlanner
             buildingPattern.RoutePartitionName,
             input.RoomDirectoryNumber);
         var userRoutePartitionName = Normalize(input.UserDirectoryNumber?.RoutePartitionName) ??
-            Normalize(input.UserDid.RoutePartitionName);
-        if (input.UserDirectoryNumber is null && userRoutePartitionName is null)
+            Normalize(input.UserDid?.RoutePartitionName);
+        if (!sharedRoom && input.UserDirectoryNumber is null && userRoutePartitionName is null)
         {
             throw new InvalidOperationException(
-                $"User DN '{input.UserDid.Pattern}' does not exist in CUCM and has no route partition. " +
+                $"User DN '{input.UserDid!.Pattern}' does not exist in CUCM and has no route partition. " +
                 "Configure its location-specific defaults before creating it.");
         }
 
-        var userDisplayName = Normalize(input.User.DisplayName) ?? Normalize(string.Join(
+        var userDisplayName = Normalize(input.User?.DisplayName) ?? Normalize(string.Join(
             " ",
-            new[] { input.User.FirstName, input.User.LastName }
+            new[] { input.User?.FirstName, input.User?.LastName }
                 .Where(part => !string.IsNullOrWhiteSpace(part))));
         var includeRoom = input.Scope != ClassroomApplyScope.UserOnly;
         var includeUser = input.Scope != ClassroomApplyScope.RoomOnly;
@@ -372,13 +436,13 @@ internal static class ClassroomPhonePlanner
             ownerUserId: null,
             userDisplayName: null,
             requireExternalMask: false);
-        var userLine = CreateLinePlan(
+        var userLine = sharedRoom ? null : CreateLinePlan(
             "User",
-            input.UserTemplate,
+            input.UserTemplate!,
             input.Phone,
             input.UserDirectoryNumber,
             layout.UserLineIndex,
-            input.UserDid.Pattern,
+            input.UserDid!.Pattern,
             userRoutePartitionName,
             devicePoolName,
             room: null,
@@ -397,16 +461,17 @@ internal static class ClassroomPhonePlanner
         {
             roomLine = ExcludeFromApply(roomLine);
         }
-        if (!includeUser)
+        if (!includeUser && userLine is not null)
         {
             userLine = ExcludeFromApply(userLine);
         }
 
         var roomCurrentAppearance = input.Phone.Lines.FirstOrDefault(line => line.Index == roomLine.Index);
-        var userCurrentAppearance = input.Phone.Lines.FirstOrDefault(line => line.Index == userLine.Index);
+        var userCurrentAppearance = userLine is null ? null :
+            input.Phone.Lines.FirstOrDefault(line => line.Index == userLine.Index);
         var prospectiveLines = input.Phone.Lines
-            .Where(line => line.Index != userLine.Index && line.Index != roomLine.Index)
-            .Append(includeUser ? ToAppearance(userLine) : userCurrentAppearance)
+            .Where(line => line.Index != userLine?.Index && line.Index != roomLine.Index)
+            .Append(includeUser ? ToAppearance(userLine!) : userCurrentAppearance)
             .Append(includeRoom ? ToAppearance(roomLine) : roomCurrentAppearance)
             .Where(line => line is not null)
             .Select(line => line!)
@@ -438,12 +503,12 @@ internal static class ClassroomPhonePlanner
             rawDescription,
             userDisplayName ?? rawDescription);
 
-        var userDevices = input.User.AssociatedDevices
+        var userDevices = (input.User?.AssociatedDevices ?? [])
             .Append(phoneName)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        var addUserAssociation = includeUser && !input.User.AssociatedDevices.Contains(
+        var addUserAssociation = includeUser && !input.User!.AssociatedDevices.Contains(
             phoneName,
             StringComparer.OrdinalIgnoreCase);
         var previousOwnerUserId = Normalize(input.Phone.OwnerUserName);
@@ -466,7 +531,7 @@ internal static class ClassroomPhonePlanner
             description,
             StringComparison.Ordinal);
         var recordLocalAssignment =
-            includeUser && input.UserDidUsesInventoryFallback && input.UserDid.Assignment is null;
+            includeUser && input.UserDidUsesInventoryFallback && input.UserDid!.Assignment is null;
 
         ClassroomSpeedDialPlan? allCallSpeedDial = null;
         if (layout.SpeedDialButtonIndex is not null)
@@ -530,7 +595,7 @@ internal static class ClassroomPhonePlanner
             userLine,
             roomLine,
             allCallSpeedDial,
-            input.UserDidUsesInventoryFallback ? input.UserDid.RoutePartitionName : null,
+            input.UserDidUsesInventoryFallback ? input.UserDid?.RoutePartitionName : null,
             userDevices,
             replaceOwner ? previousOwnerUserId : null,
             previousOwnerRemainingDevices,
@@ -551,6 +616,9 @@ internal static class ClassroomPhonePlanner
         Append(canonical, plan.BuildingCode);
         Append(canonical, plan.RoomNumber);
         Append(canonical, plan.Scope.ToString());
+        Append(canonical, plan.PhoneTemplateName);
+        Append(canonical, plan.UserLine?.Index.ToString());
+        Append(canonical, plan.RoomLine.Index.ToString());
         foreach (var change in plan.Changes)
         {
             Append(canonical, change.Key);
@@ -667,7 +735,7 @@ internal static class ClassroomPhonePlanner
         string devicePoolName,
         string locationName,
         ClassroomLinePlan roomLine,
-        ClassroomLinePlan userLine,
+        ClassroomLinePlan? userLine,
         bool includeRoom,
         bool includeUser,
         string description,
@@ -680,7 +748,8 @@ internal static class ClassroomPhonePlanner
         bool allCallNotConfigured)
     {
         var roomCurrent = input.Phone.Lines.FirstOrDefault(line => line.Index == roomLine.Index);
-        var userCurrent = input.Phone.Lines.FirstOrDefault(line => line.Index == userLine.Index);
+        var userCurrent = userLine is null ? null :
+            input.Phone.Lines.FirstOrDefault(line => line.Index == userLine.Index);
         var changes = new List<ClassroomPhoneChange>
         {
             Change("phone.device-pool", "Device pool", input.Phone.DevicePoolName, devicePoolName, "Update"),
@@ -732,6 +801,10 @@ internal static class ClassroomPhonePlanner
                 includeRoom),
             Change("room.voicemail", "Room voicemail profile", input.RoomDirectoryNumber?.VoiceMailProfileName,
                 roomLine.VoiceMailProfileName, "Update", includeRoom),
+        };
+        if (userLine is not null)
+        {
+            changes.AddRange([
             Change("user.dn", $"User line {userLine.Index} DN", userCurrent?.Pattern,
                 userLine.Pattern, userLine.CreateDirectoryNumber ? "Create and assign" : "Assign", includeUser),
             Change("user.partition", "User partition", userCurrent?.RoutePartitionName,
@@ -774,12 +847,12 @@ internal static class ClassroomPhonePlanner
             Change("user.voicemail", "User voicemail profile", input.UserDirectoryNumber?.VoiceMailProfileName,
                 userLine.VoiceMailProfileName, "Update", includeUser),
             Change("user.owner", "Phone and user-line owner", input.Phone.OwnerUserName,
-                input.User.UserId, "Set owner", includeUser),
+                input.User?.UserId, "Set owner", includeUser),
             new ClassroomPhoneChange(
                 "user.dn-association",
                 "User DN association (Users Associated with Line)",
                 "Not tracked",
-                includeUser ? Display(input.User.UserId) : "<Not applied>",
+                includeUser ? Display(input.User?.UserId) : "<Not applied>",
                 !includeUser ? "Skip (excluded)"
                     : userLine.CreateDirectoryNumber || userLine.UpdateDirectoryNumber ? "Set" : "No change"),
             new ClassroomPhoneChange(
@@ -794,6 +867,9 @@ internal static class ClassroomPhonePlanner
                 previousOwnerUserId ?? "<none>",
                 !includeUser ? "<Not applied>" : removePreviousOwnerAssociation ? "Removed" : "No stale association",
                 !includeUser ? "Skip (excluded)" : removePreviousOwnerAssociation ? "Remove" : "No change"),
+            ]);
+        }
+        changes.AddRange([
             Change("phone.description", "Description", input.Phone.Description, description, "Update"),
             new ClassroomPhoneChange(
                 "inventory.assignment",
@@ -803,10 +879,10 @@ internal static class ClassroomPhonePlanner
                     : "Not used",
                 !includeUser ? "<Not applied>"
                     : userDidUsesInventoryFallback
-                        ? $"{input.Phone.Name} line {userLine.Index}"
+                        ? $"{input.Phone.Name} line {userLine?.Index}"
                         : "Not used",
                 !includeUser ? "Skip (excluded)" : recordLocalAssignment ? "Record" : "No change"),
-        };
+        ]);
         if (layout.SpeedDialButtonIndex is { } speedDialButtonIndex)
         {
             var currentSpeedDial = (input.Phone.BusyLampFields ?? [])
@@ -899,15 +975,16 @@ internal static class ClassroomPhonePlanner
                 EqualsValue(current, target) ? "No change" : action)
             : new(key, field, Display(current), "<Not applied>", "Skip (excluded)");
 
-    private static void ValidateLineTemplates(LineTemplate roomTemplate, LineTemplate userTemplate)
+    private static void ValidateLineTemplates(LineTemplate roomTemplate, LineTemplate? userTemplate, bool sharedRoom)
     {
-        if (roomTemplate.Kind != LineTemplateKind.Room || userTemplate.Kind != LineTemplateKind.User)
+        if (roomTemplate.Kind != LineTemplateKind.Room ||
+            (!sharedRoom && userTemplate?.Kind != LineTemplateKind.User))
         {
             throw new InvalidOperationException(
                 "The classroom flow requires a configured room-kind line template and a " +
                 "configured user-kind line template.");
         }
-        if (!userTemplate.AssociateEndUser)
+        if (!sharedRoom && !userTemplate!.AssociateEndUser)
         {
             throw new InvalidOperationException(
                 "The configured classroom user line template must set 'associateEndUser' to true.");
@@ -1181,8 +1258,11 @@ internal static class ClassroomPhoneExecutor
         }
         await ExecuteLineCreationAsync(plan.RoomLine, writer, completed, cancellationToken);
         await ExecuteDirectoryNumberOptionsAsync(plan.RoomLine, writer, completed, cancellationToken);
-        await ExecuteLineCreationAsync(plan.UserLine, writer, completed, cancellationToken);
-        await ExecuteDirectoryNumberOptionsAsync(plan.UserLine, writer, completed, cancellationToken);
+        if (plan.UserLine is { } userLine)
+        {
+            await ExecuteLineCreationAsync(userLine, writer, completed, cancellationToken);
+            await ExecuteDirectoryNumberOptionsAsync(userLine, writer, completed, cancellationToken);
+        }
         if (plan.AddUserAssociation)
         {
             await ExecuteAsync(
@@ -1199,14 +1279,15 @@ internal static class ClassroomPhoneExecutor
                 completed,
                 cancellationToken);
         }
-            if (NeedsLineAppearanceUpdate(plan.RoomLine) || NeedsLineAppearanceUpdate(plan.UserLine))
-            {
-                await ExecuteAsync(
+        if (NeedsLineAppearanceUpdate(plan.RoomLine) ||
+            plan.UserLine is { } plannedUserLine && NeedsLineAppearanceUpdate(plannedUserLine))
+        {
+            await ExecuteAsync(
                 "phone-line-appearances",
                 ct => writer.UpdateLineAppearancesAsync(plan, ct),
                 completed,
                 cancellationToken);
-            }
+        }
         if (plan.UpdateDescription)
         {
             await ExecuteAsync(
@@ -1354,7 +1435,8 @@ internal sealed class CucmClassroomPhoneWriter(
         }
         if (plan.Scope != ClassroomApplyScope.RoomOnly)
         {
-            lines.Add(ToAssignment(plan.UserLine));
+            lines.Add(ToAssignment(plan.UserLine ??
+                throw new InvalidOperationException("The selected scope requires a user line.")));
         }
         return cucm.AssignPhoneLinesAsync(
             new CucmPhoneLineAssignmentRequest(
@@ -1487,7 +1569,7 @@ internal sealed class CucmClassroomPhoneWriter(
         ClassroomPhonePlan plan,
         CancellationToken cancellationToken) =>
         userDidStore.MarkAssignedAsync(
-            plan.UserLine.Pattern,
+            plan.UserLine!.Pattern,
             plan.UserDidInventoryRoutePartitionName,
             plan.PhoneName,
             plan.UserLine.Index,

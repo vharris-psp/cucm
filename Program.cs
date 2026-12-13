@@ -1881,6 +1881,14 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                             "Applies the location profile, user DN, and room DN",
                         ],
                         ClassroomWorkflowNavigation.Apply(templatePhoneName)),
+                    new ModuleTableRow(
+                        "shared-room",
+                        [
+                            "Shared Room",
+                            "Location, room number",
+                            "Applies the room configuration without selecting a user DN",
+                        ],
+                        ClassroomWorkflowNavigation.SharedRoom(templatePhoneName)),
                 ]));
         }
         if (context.Arguments is ["assign-slot", var phoneNameForSlot])
@@ -2469,6 +2477,42 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 (existing is null ? " after creating the DN in CUCM." : ".") +
                 $" Description: '{roomAssignComposedDescription}'.");
         }
+        if (context.Arguments is ["shared-room", var sharedPhoneName])
+        {
+            _ = await RequirePhoneAsync(cucm, sharedPhoneName, context.CancellationToken);
+            var patterns = await RequireBuildingPatternsAsync(context);
+            return ModuleCommandResult.Render(new ModuleTableResponse(
+                $"Select a room location for {sharedPhoneName}",
+                ["LOCATION", "ROOM PARTITION", "TARGET DEVICE POOL"],
+                patterns.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                    .Select(pair => new ModuleTableRow(
+                        pair.Key,
+                        [pair.Key, pair.Value.RoutePartitionName, pair.Value.DevicePoolName ?? "<not configured>"],
+                        ClassroomWorkflowNavigation.SharedRoomBuilding(sharedPhoneName, pair.Key)))
+                    .ToArray()));
+        }
+        if (context.Arguments is ["shared-room-number", var sharedNumberPhone, var sharedBuilding])
+        {
+            _ = RequireBuildingPattern(await RequireBuildingPatternsAsync(context), sharedBuilding);
+            return ModuleCommandResult.Render(new ModuleTextPromptResponse(
+                $"Room number for location {sharedBuilding}",
+                "Room number (3 digits)",
+                ["phones", "shared-room-scope", sharedNumberPhone, sharedBuilding]));
+        }
+        if (context.Arguments is
+            ["shared-room-scope", var sharedScopePhone, var sharedScopeBuilding, var sharedRoomNumber])
+        {
+            return ModuleCommandResult.Render(new ModuleTableResponse(
+                $"Choose what to apply for {sharedScopePhone}",
+                ["SCOPE", "DETAIL"],
+                [
+                    new ModuleTableRow(
+                        "room",
+                        ["Room only", "No user DN or user association"],
+                        ClassroomWorkflowNavigation.SharedRoomReview(
+                            sharedScopePhone, sharedScopeBuilding, sharedRoomNumber)),
+                ]));
+        }
         if (context.Arguments is ["classroom", var classroomPhoneName])
         {
             var classroomPhone = await RequirePhoneAsync(
@@ -2632,11 +2676,12 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 classroomReviewUserId,
                 classroomReviewBuildingCode,
                 classroomReviewRoomNumber,
-                classroomReviewScope);
+                classroomReviewScope,
+                sharedRoom: classroomReviewScopeToken == "shared");
             var reviewRows = plan.Changes
                 .Select(change => new ModuleTableRow(
                     change.Key,
-                    [change.Field, change.Current, change.Target, change.Action]))
+                    [change.Field, change.Current, change.Target, ClassroomReview.FormatAction(change)]))
                 .Append(new ModuleTableRow(
                     "save",
                     ["Save all changes", "Reviewed state", "Apply required operations", "Save"],
@@ -2648,7 +2693,7 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 ["FIELD", "CURRENT", "TARGET", "ACTION"],
                 reviewRows,
                 SubmitMode: ModuleTableSubmitMode.Save,
-                QuickActions:
+                QuickActions: plan.UserLine is null ? [] :
                 [
                     new ModuleQuickAction(
                         "F1",
@@ -2731,7 +2776,8 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 classroomApplyUserId,
                 classroomApplyBuildingCode,
                 classroomApplyRoomNumber,
-                ClassroomApplyScopes.Parse(classroomApplyScopeToken));
+                ClassroomApplyScopes.Parse(classroomApplyScopeToken),
+                sharedRoom: classroomApplyScopeToken == "shared");
             if (!plan.Fingerprint.Equals(reviewedFingerprint, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
@@ -4210,7 +4256,8 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
     string userId,
     string buildingCode,
     string roomNumber,
-    ClassroomApplyScope scope = ClassroomApplyScope.Both)
+    ClassroomApplyScope scope = ClassroomApplyScope.Both,
+    bool sharedRoom = false)
 {
     var buildingPatterns = await RequireBuildingPatternsAsync(context);
     var buildingPattern = await ClassroomAllCallResolver.ResolveAsync(
@@ -4227,6 +4274,29 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
     var compliancePolicies = PhoneConfigurationChecks.ParseTemplateCompliancePolicies(
         context.Configuration.GetValueOrDefault("template-compliance-policies") ?? "{}");
     var phone = await RequirePhoneAsync(cucm, phoneName, context.CancellationToken);
+    if (sharedRoom)
+    {
+        if (userId != ClassroomWorkflowNavigation.SharedRoomIdentity)
+        {
+            throw new InvalidOperationException("Invalid Shared Room workflow identity.");
+        }
+        if (scope != ClassroomApplyScope.RoomOnly)
+        {
+            throw new InvalidOperationException("Shared Room requires room-only scope.");
+        }
+        _ = ClassroomPhonePlanner.ResolveTemplateLayout(
+            buildingPattern.PhoneTemplateName ?? phone.PhoneTemplateName, compliancePolicies);
+        var defaults = await LoadModuleDefaultsAsync(context);
+        var sharedRoomTemplateName = RequireModuleDefault(
+            defaults.ClassroomRoomLineTemplate, "classroom-room-line-template");
+        var sharedRoomLineTemplate = await RequireLineTemplateAsync(context, sharedRoomTemplateName);
+        var sharedRoomDirectoryNumber = await cucm.GetDirectoryNumberAsync(
+            roomNumber, buildingPattern.RoutePartitionName, context.CancellationToken);
+        return ClassroomPhonePlanner.Create(new ClassroomPhonePlanInput(
+            phone, null, null, false, null, sharedRoomDirectoryNumber, null,
+            buildingPatterns, compliancePolicies, buildingCode, roomNumber,
+            sharedRoomLineTemplate, null, scope, SharedRoom: true));
+    }
     var layout = ClassroomPhonePlanner.ResolveTemplateLayout(
         buildingPattern.PhoneTemplateName ?? phone.PhoneTemplateName,
         compliancePolicies);

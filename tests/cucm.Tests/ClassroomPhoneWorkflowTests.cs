@@ -62,7 +62,7 @@ public sealed class ClassroomPhoneWorkflowTests
         var first = CreatePlan();
         var second = CreatePlan();
 
-        Assert.Equal(2, first.UserLine.Index);
+        Assert.Equal(2, first.UserLine!.Index);
         Assert.Equal(4, first.RoomLine.Index);
         Assert.Equal(first.Fingerprint, second.Fingerprint);
         Assert.Equal(
@@ -197,10 +197,10 @@ public sealed class ClassroomPhoneWorkflowTests
         var input = CreateInput();
         var plan = ClassroomPhonePlanner.Create(input with
         {
-            UserTemplate = input.UserTemplate with { ExternalPhoneNumberMask = "231348XXXX" },
+            UserTemplate = input.UserTemplate! with { ExternalPhoneNumberMask = "231348XXXX" },
         });
 
-        Assert.Equal("2313481234", plan.UserLine.ExternalPresentationNumber);
+        Assert.Equal("2313481234", plan.UserLine!.ExternalPresentationNumber);
         Assert.Equal("Alice Example", plan.UserLine.ExternalPresentationName);
         Assert.Equal("231348XXXX", plan.UserLine.EnterpriseAlternateNumberMask);
         Assert.Equal(
@@ -215,13 +215,13 @@ public sealed class ClassroomPhoneWorkflowTests
         var input = CreateInput();
         var plan = ClassroomPhonePlanner.Create(input with
         {
-            UserDirectoryNumber = ToDirectoryNumber(initial.UserLine) with
+            UserDirectoryNumber = ToDirectoryNumber(initial.UserLine!) with
             {
                 Description = "Previous user",
                 AlertingName = "Previous user",
                 ExternalPresentationNumber = "2313489999",
                 ExternalPresentationName = "Previous user",
-                EnterpriseAlternateNumberMask = initial.UserLine.EnterpriseAlternateNumberMask,
+                EnterpriseAlternateNumberMask = initial.UserLine!.EnterpriseAlternateNumberMask,
                 UseEnterpriseAlternateNumber = false,
             },
             RoomDirectoryNumber = ToDirectoryNumber(initial.RoomLine) with
@@ -235,7 +235,7 @@ public sealed class ClassroomPhoneWorkflowTests
             },
         });
 
-        Assert.True(plan.UserLine.UpdateDirectoryNumber);
+        Assert.True(plan.UserLine!.UpdateDirectoryNumber);
         Assert.True(plan.RoomLine.UpdateDirectoryNumber);
         Assert.Equal(
             "User DID 1234",
@@ -526,7 +526,7 @@ public sealed class ClassroomPhoneWorkflowTests
         {
             UpdatePhoneProfile = false,
             RoomLine = Converged(original.RoomLine),
-            UserLine = Converged(original.UserLine),
+            UserLine = Converged(original.UserLine!),
             AllCallSpeedDial = new ClassroomSpeedDialPlan(1, "#9000", "Local", "All Call", false, []),
             AddUserAssociation = false,
             RemovePreviousOwnerAssociation = false,
@@ -555,7 +555,7 @@ public sealed class ClassroomPhoneWorkflowTests
     {
         var input = CreateInput() with
         {
-            UserTemplate = CreateInput().UserTemplate with { ExternalPhoneNumberMask = null },
+            UserTemplate = CreateInput().UserTemplate! with { ExternalPhoneNumberMask = null },
         };
 
         var exception = Assert.Throws<InvalidOperationException>(() => ClassroomPhonePlanner.Create(input));
@@ -567,7 +567,7 @@ public sealed class ClassroomPhoneWorkflowTests
     public async Task ExistingUserDnInDefaultPartitionIsAssignedWithoutCreatingIt()
     {
         var input = CreateInput();
-        var phone = input.Phone with { OwnerUserName = input.User.UserId, Lines = [] };
+        var phone = input.Phone with { OwnerUserName = input.User!.UserId, Lines = [] };
         var handler = new RecordingCucmHandler(
             """
             <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
@@ -588,7 +588,7 @@ public sealed class ClassroomPhoneWorkflowTests
         {
             Phone = phone,
             PreviousOwner = null,
-            UserDid = input.UserDid with { RoutePartitionName = partition },
+            UserDid = input.UserDid! with { RoutePartitionName = partition },
             UserDirectoryNumber = existing,
         });
         var writer = new RecordingWriter();
@@ -598,8 +598,8 @@ public sealed class ClassroomPhoneWorkflowTests
         Assert.Equal("AllPhones", request.Descendants().Single(
             element => element.Name.LocalName == "routePartitionName").Value);
         Assert.NotNull(existing);
-        Assert.Equal("AllPhones", plan.UserLine.RoutePartitionName);
-        Assert.False(plan.UserLine.CreateDirectoryNumber);
+        Assert.Equal("AllPhones", plan.UserLine!.RoutePartitionName);
+        Assert.False(plan.UserLine!.CreateDirectoryNumber);
         Assert.True(plan.UserLine.AssignLine);
         Assert.DoesNotContain("create-User", writer.Calls);
     }
@@ -610,7 +610,7 @@ public sealed class ClassroomPhoneWorkflowTests
         var plan = ClassroomPhonePlanner.Create(
             CreateInput() with { Scope = ClassroomApplyScope.RoomOnly });
 
-        Assert.False(plan.UserLine.CreateDirectoryNumber);
+        Assert.False(plan.UserLine!.CreateDirectoryNumber);
         Assert.False(plan.UserLine.AssignLine);
         Assert.False(plan.UserLine.UpdateDirectoryNumber);
         Assert.False(plan.UserLine.UpdateDisplay);
@@ -640,7 +640,7 @@ public sealed class ClassroomPhoneWorkflowTests
         Assert.False(plan.RoomLine.UpdateDisplay);
         Assert.False(plan.RoomLine.UpdateLabel);
         Assert.False(plan.RoomLine.UpdateExternalMask);
-        Assert.True(plan.UserLine.CreateDirectoryNumber);
+        Assert.True(plan.UserLine!.CreateDirectoryNumber);
         Assert.True(plan.UserLine.AssignLine);
         Assert.True(plan.AddUserAssociation);
 
@@ -725,7 +725,7 @@ public sealed class ClassroomPhoneWorkflowTests
             UserNoAnswerRingDurationSeconds = 20,
         });
 
-        Assert.True(plan.UserLine.ForwardNoAnswerToVoiceMail);
+        Assert.True(plan.UserLine!.ForwardNoAnswerToVoiceMail);
         Assert.False(plan.RoomLine.ForwardNoAnswerToVoiceMail);
 
         var userForwards = CucmClassroomPhoneWriter.BuildForwardSettings(plan.UserLine);
@@ -772,7 +772,7 @@ public sealed class ClassroomPhoneWorkflowTests
             UserNoAnswerRingDurationSeconds = 20,
         });
 
-        Assert.False(plan.UserLine.UpdateDirectoryNumber);
+        Assert.False(plan.UserLine!.UpdateDirectoryNumber);
     }
 
     [Fact]
@@ -804,11 +804,206 @@ public sealed class ClassroomPhoneWorkflowTests
     }
 
     [Fact]
+    public void SharedRoomUsesExistingClassroomPolicyWithoutUserInputs()
+    {
+        var input = CreateSharedRoomInput();
+        var plan = ClassroomPhonePlanner.Create(input);
+
+        Assert.Equal(["phones", "shared-room", "SEP0001"], ClassroomWorkflowNavigation.SharedRoom("SEP0001"));
+        Assert.Equal(ClassroomWorkflowNavigation.SharedRoomIdentity, plan.UserId);
+        Assert.Equal("HS-UserRoom", plan.PhoneTemplateName);
+        Assert.Equal(4, plan.RoomLine.Index);
+        Assert.Null(plan.UserLine);
+        Assert.Equal(ClassroomApplyScope.RoomOnly, plan.Scope);
+        Assert.False(plan.AddUserAssociation);
+        Assert.False(plan.RemovePreviousOwnerAssociation);
+        Assert.False(plan.RecordLocalAssignment);
+        Assert.DoesNotContain(plan.Changes, change => change.Key.StartsWith("user.", StringComparison.Ordinal));
+        Assert.Equal("HS-UserRoom", input.BuildingPatterns["HS"].PhoneTemplateName);
+        Assert.Single(input.CompliancePolicies);
+        Assert.Equal(plan.Fingerprint, ClassroomPhonePlanner.Create(input).Fingerprint);
+        Assert.Equal(plan.UserId, ClassroomWorkflowNavigation.Save(plan)[3]);
+        Assert.Equal("shared", ClassroomWorkflowNavigation.Save(plan)[6]);
+        Assert.Equal(ClassroomApplyScope.RoomOnly, ClassroomApplyScopes.Parse("shared"));
+    }
+
+    [Fact]
+    public void SharedRoomNavigationGoesStraightToBuildingAndRoom()
+    {
+        Assert.Equal(
+            ["phones", "shared-room-number", "SEP0001", "HS"],
+            ClassroomWorkflowNavigation.SharedRoomBuilding("SEP0001", "HS"));
+        Assert.Equal(
+            ["phones", "classroom-review", "SEP0001", ClassroomWorkflowNavigation.SharedRoomIdentity, "HS", "130", "shared"],
+            ClassroomWorkflowNavigation.SharedRoomReview("SEP0001", "HS", "130"));
+    }
+
+    [Fact]
+    public void SharedRoomRejectsInvalidScopeAndOccupiedRoomSlot()
+    {
+        var input = CreateSharedRoomInput();
+        Assert.Throws<InvalidOperationException>(() =>
+            ClassroomPhonePlanner.Create(input with { Scope = ClassroomApplyScope.Both }));
+
+        var occupied = new CucmPhoneLineAppearance(4, "1234", "Users-PT", null, null, null, null);
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            ClassroomPhonePlanner.Create(input with { Phone = input.Phone with { Lines = [occupied] } }));
+        Assert.Contains("will not replace", error.Message);
+    }
+
+    [Fact]
+    public void SharedRoomFingerprintIncludesPolicySlot()
+    {
+        var input = CreateSharedRoomInput();
+        var policies = new Dictionary<string, TemplateCompliancePolicy>(input.CompliancePolicies)
+        {
+            ["HS-UserRoom"] = new([
+                new TemplateComplianceSlot(2, TemplateComplianceSlotKind.User),
+                new TemplateComplianceSlot(5, TemplateComplianceSlotKind.Room),
+            ]),
+        };
+        Assert.NotEqual(
+            ClassroomPhonePlanner.Create(input).Fingerprint,
+            ClassroomPhonePlanner.Create(input with { CompliancePolicies = policies }).Fingerprint);
+    }
+
+    [Fact]
+    public void SharedRoomFallsBackToExistingPhoneTemplateWhenBuildingHasNone()
+    {
+        var input = CreateSharedRoomInput();
+        var buildings = new Dictionary<string, BuildingPattern>(input.BuildingPatterns)
+        {
+            ["HS"] = input.BuildingPatterns["HS"] with { PhoneTemplateName = null },
+        };
+        var plan = ClassroomPhonePlanner.Create(input with
+        {
+            BuildingPatterns = buildings,
+            Phone = input.Phone with { PhoneTemplateName = "HS-UserRoom" },
+        });
+
+        Assert.Equal("HS-UserRoom", plan.PhoneTemplateName);
+        Assert.Equal(4, plan.RoomLine.Index);
+        Assert.Null(plan.UserLine);
+    }
+
+    [Fact]
+    public void SharedRoomDoesNotChangeTemplateWhileOtherLinesExist()
+    {
+        var input = CreateSharedRoomInput();
+        var otherLine = new CucmPhoneLineAppearance(2, "1234", "Users-PT", null, null, null, null);
+        var withOtherLine = input with { Phone = input.Phone with { Lines = [otherLine] } };
+        var error = Assert.Throws<InvalidOperationException>(() => ClassroomPhonePlanner.Create(withOtherLine));
+        Assert.Contains("other line appearances", error.Message);
+
+        var plan = ClassroomPhonePlanner.Create(withOtherLine with
+        {
+            Phone = withOtherLine.Phone with { PhoneTemplateName = "HS-UserRoom" },
+        });
+        Assert.Null(plan.UserLine);
+    }
+
+    [Fact]
+    public async Task SharedRoomExecutionDoesNotWriteUserOrInventory()
+    {
+        var input = CreateSharedRoomInput();
+        var otherLine = new CucmPhoneLineAppearance(2, "1234", "Users-PT", null, null, null, null);
+        var plan = ClassroomPhonePlanner.Create(input with
+        {
+            Phone = input.Phone with { PhoneTemplateName = "HS-UserRoom", Lines = [otherLine] },
+        });
+        var writer = new RecordingWriter();
+
+        await ClassroomPhoneExecutor.ExecuteAsync(plan, writer);
+
+        Assert.Contains("create-Room", writer.Calls);
+        Assert.Contains("phone-line-appearances", writer.Calls);
+        Assert.DoesNotContain(writer.Calls, call => call.Contains("User", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("previous-owner-association", writer.Calls);
+        Assert.DoesNotContain("local-assignment", writer.Calls);
+    }
+
+    [Fact]
+    public async Task SharedRoomLineWriterKeepsOtherLinesAndOmitsOwner()
+    {
+        var input = CreateSharedRoomInput();
+        var otherLine = new CucmPhoneLineAppearance(2, "1234", "Users-PT", null, null, null, null);
+        var plan = ClassroomPhonePlanner.Create(input with
+        {
+            Phone = input.Phone with { PhoneTemplateName = "HS-UserRoom", Lines = [otherLine] },
+        });
+        var handler = new RecordingCucmHandler(
+            """
+            <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
+              <soapenv:Body><getPhoneResponse><return><phone>
+                <name>SEP0001</name><lines><line><index>2</index>
+                  <dirn><pattern>1234</pattern><routePartitionName>Users-PT</routePartitionName></dirn>
+                </line></lines>
+              </phone></return></getPhoneResponse></soapenv:Body>
+            </soapenv:Envelope>
+            """);
+        using var cucm = CreateCucm(handler);
+        var writer = new CucmClassroomPhoneWriter(cucm, new UserDidStore(Path.GetTempPath()));
+        await writer.UpdateLineAppearancesAsync(plan, CancellationToken.None);
+
+        var request = XDocument.Parse(handler.RequestBody!);
+        Assert.DoesNotContain(request.Descendants(), element => element.Name.LocalName == "ownerUserName");
+        var lines = request.Descendants().Where(element => element.Name.LocalName == "line").ToArray();
+        Assert.Contains(lines, line => line.Elements().Any(element =>
+            element.Name.LocalName == "index" && element.Value == "2") &&
+            line.Descendants().Any(element => element.Name.LocalName == "pattern" && element.Value == "1234"));
+        Assert.Contains(lines, line => line.Elements().Any(element =>
+            element.Name.LocalName == "index" && element.Value == "4") &&
+            line.Descendants().Any(element => element.Name.LocalName == "pattern" && element.Value == "130"));
+    }
+
+    [Fact]
+    public async Task SharedRoomPhoneProfileWriterDoesNotChangeOwner()
+    {
+        var plan = ClassroomPhonePlanner.Create(CreateSharedRoomInput());
+        var handler = new RecordingCucmHandler();
+        using var cucm = CreateCucm(handler);
+        var writer = new CucmClassroomPhoneWriter(cucm, new UserDidStore(Path.GetTempPath()));
+        await writer.UpdatePhoneProfileAsync(plan, CancellationToken.None);
+
+        var request = XDocument.Parse(handler.RequestBody!);
+        Assert.DoesNotContain(request.Descendants(), element => element.Name.LocalName == "ownerUserName");
+        Assert.Contains(request.Descendants(), element =>
+            element.Name.LocalName == "phoneTemplateName" && element.Value == "HS-UserRoom");
+    }
+
+    [Theory]
+    [InlineData("Update", "CHANGED: Update")]
+    [InlineData("Create and assign", "CHANGED: Create and assign")]
+    [InlineData("No change", "No change")]
+    [InlineData("Skip (excluded)", "Skip (excluded)")]
+    [InlineData("Not managed", "Not managed")]
+    [InlineData("Configure via 'configure buildings'", "Configure via 'configure buildings'")]
+    [InlineData("Reapply BLF", "Reapply BLF")]
+    [InlineData("Reapply BLF; remove 1 misplaced regular speed dial(s)", "CHANGED: Reapply BLF; remove 1 misplaced regular speed dial(s)")]
+    public void ReviewMarksActualChangesUsingPlainText(string action, string expected) =>
+        Assert.Equal(expected, ClassroomReview.FormatAction(new("key", "field", "current", "target", action)));
+
+    private static ClassroomPhonePlanInput CreateSharedRoomInput()
+    {
+        var input = CreateInput();
+        return input with
+        {
+            User = null,
+            UserDid = null,
+            UserDidUsesInventoryFallback = false,
+            PreviousOwner = null,
+            UserTemplate = null,
+            Scope = ClassroomApplyScope.RoomOnly,
+            SharedRoom = true,
+        };
+    }
+
+    [Fact]
     public void PlannerRejectsADisplayValueThatExceedsCucmsThirtyCharacterLimit()
     {
         var input = CreateInput() with
         {
-            UserTemplate = CreateInput().UserTemplate with
+            UserTemplate = CreateInput().UserTemplate! with
             {
                 Display = "Public Schools of Petoskey:{userDisplayName}",
             },
@@ -825,7 +1020,7 @@ public sealed class ClassroomPhoneWorkflowTests
     {
         var input = CreateInput() with
         {
-            UserTemplate = CreateInput().UserTemplate with { Label = "{userDisplayName} <Line>" },
+            UserTemplate = CreateInput().UserTemplate! with { Label = "{userDisplayName} <Line>" },
         };
 
         var exception = Assert.Throws<InvalidOperationException>(() => ClassroomPhonePlanner.Create(input));
@@ -874,19 +1069,19 @@ public sealed class ClassroomPhoneWorkflowTests
                 OwnerUserName = initial.UserId,
                 Lines =
                 [
-                    ToAppearance(initial.UserLine),
+                    ToAppearance(initial.UserLine!),
                     ToAppearance(initial.RoomLine),
                 ],
             },
-            User = CreateInput().User with
+            User = CreateInput().User! with
             {
                 AssociatedDevices = ["SEP0001", "SEPOTHER"],
             },
-            UserDid = CreateInput().UserDid with
+            UserDid = CreateInput().UserDid! with
             {
                 Assignment = new UserDidAssignment(
                     "SEP0001",
-                    initial.UserLine.Index,
+                    initial.UserLine!.Index,
                     "alice",
                     initial.UserLine.RoutePartitionName,
                     DateTimeOffset.UnixEpoch),
