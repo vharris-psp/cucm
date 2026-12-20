@@ -5,13 +5,13 @@ language: csharp
 entrypoint: vt-module-cucm
 asset_pattern: vt-module-cucm-{os}-{arch}
 protocol:
-  minimum: 1.1
-  maximum: 1.x
-capabilities: [configuration.v1, secrets.v1, storage.sqlite.v1]
+  minimum: '2.0'
+  maximum: 2.x
+capabilities: [configuration.v1, secrets.v1, storage.sqlite.v1, operation.events.v2.0]
 agent_components: []
 sdk:
   name: VTModuleSDK
   mode: source
   path: libs/VTModuleSDK
-  project: dotnet/src/Vt.ModuleSdk/Vt.ModuleSdk.csproj
+  project: src/dotnet/Vt.ModuleSdk/Vt.ModuleSdk.csproj
 ...

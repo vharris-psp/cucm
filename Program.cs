@@ -6,6 +6,7 @@ using System.Reflection;
 
 return await ModuleApplication
     .Create("cucm", "CUCM")
+    .OperationEvents()
     .Setting("publisher", "CUCM publisher hostname")
     .Setting("port", "CUCM AXL HTTPS port", defaultValue: "8443")
     .Setting("axl-version", "CUCM AXL schema version", defaultValue: "14.0")
@@ -855,20 +856,22 @@ static async Task<List<PhoneExportRecord>> PullPhoneExportRecordsAsync(
     string pool)
 {
     var poolFilter = IsAllDevicePools(pool) ? null : pool;
-    await context.ReportProgressAsync("Counting CUCM phones", 0, 1);
+    await context.ReportActivityAsync(new("count-phones", "Counting CUCM phones"));
     var availablePhones = poolFilter is null
         ? await cucm.CountPhonesAsync(context.CancellationToken)
         : await cucm.CountPhonesByDevicePoolAsync(poolFilter, context.CancellationToken);
     if (availablePhones == 0)
     {
-        await context.ReportProgressAsync("No CUCM phones found", 1, 1);
+        await context.ReportActivityAsync(new("count-phones", "No CUCM phones found"));
     }
     else
     {
-        await context.ReportProgressAsync(
+        await context.ReportActivityAsync(new(
+            "load-phones",
             $"Loading 0 of {availablePhones} CUCM phones",
             0,
-            availablePhones);
+            availablePhones,
+            "phones"));
     }
     var records = new List<PhoneExportRecord>();
     await foreach (var phone in cucm.ListPhonesAsync(
@@ -878,15 +881,17 @@ static async Task<List<PhoneExportRecord>> PullPhoneExportRecordsAsync(
         records.Add(ToPhoneExportRecord(phone));
         if (records.Count <= availablePhones)
         {
-            await context.ReportProgressAsync(
+            await context.ReportActivityAsync(new(
+                "load-phones",
                 $"Loading {records.Count} of {availablePhones} CUCM phones",
                 records.Count,
-                availablePhones);
+                availablePhones,
+                "phones"));
         }
     }
     if (records.Count != availablePhones)
     {
-        await context.ReportProgressAsync($"Loaded {records.Count} CUCM phones", 1, 1);
+        await context.ReportActivityAsync(new("load-phones", $"Loaded {records.Count} CUCM phones"));
     }
     return records;
 }
@@ -1741,19 +1746,21 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
         using var cucm = await CreateCucmAsync(context);
         if (TryParseListArguments(context.Arguments, out var maxRecords, out var pageSize))
         {
-            await context.ReportProgressAsync("Counting CUCM phones", 0, 1);
+            await context.ReportActivityAsync(new("count-phones", "Counting CUCM phones"));
             var availablePhones = await cucm.CountPhonesAsync(context.CancellationToken);
             var totalPhones = Math.Min(availablePhones, maxRecords ?? availablePhones);
             if (totalPhones == 0)
             {
-                await context.ReportProgressAsync("No CUCM phones found", 1, 1);
+                await context.ReportActivityAsync(new("count-phones", "No CUCM phones found"));
             }
             else
             {
-                await context.ReportProgressAsync(
+                await context.ReportActivityAsync(new(
+                    "load-phones",
                     $"Loading 0 of {totalPhones} CUCM phones",
                     0,
-                    totalPhones);
+                    totalPhones,
+                    "phones"));
             }
             var rows = new List<ModuleTableRow>();
             await foreach (var phone in cucm.ListPhonesAsync(
@@ -1776,18 +1783,17 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                         : ["phones", "select", phone.Name]));
                 if (rows.Count <= totalPhones)
                 {
-                    await context.ReportProgressAsync(
+                    await context.ReportActivityAsync(new(
+                        "load-phones",
                         $"Loading {rows.Count} of {totalPhones} CUCM phones",
                         rows.Count,
-                        totalPhones);
+                        totalPhones,
+                        "phones"));
                 }
             }
             if (rows.Count != totalPhones)
             {
-                await context.ReportProgressAsync(
-                    $"Loaded {rows.Count} CUCM phones",
-                    1,
-                    1);
+                await context.ReportActivityAsync(new("load-phones", $"Loaded {rows.Count} CUCM phones"));
             }
             rows.Add(new ModuleTableRow(
                 "add",
@@ -1974,19 +1980,19 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
         if (context.Arguments is ["check", var phoneNameToCheck, var profileName] &&
             PhoneConfigurationChecks.TryParseProfile(profileName, out var profile))
         {
-            await context.ReportProgressAsync("Loading CUCM phone", 0, 3);
+            await context.ReportActivityAsync(new("check-phone", "Loading CUCM phone", 0, 3));
             var phone = await RequirePhoneAsync(cucm, phoneNameToCheck, context.CancellationToken);
             IReadOnlyList<PhoneCheckResult> results;
             if (profile == PhoneConfigurationProfile.RoomRouting)
             {
-                await context.ReportProgressAsync("Resolving building patterns", 1, 3);
+                await context.ReportActivityAsync(new("check-phone", "Resolving building patterns", 1, 3));
                 var buildingPatterns = await LoadBuildingPatternsAsync(context);
-                await context.ReportProgressAsync("Evaluating room routing", 2, 3);
+                await context.ReportActivityAsync(new("check-phone", "Evaluating room routing", 2, 3));
                 results = PhoneConfigurationChecks.EvaluateRoomRouting(phone, buildingPatterns);
             }
             else if (profile == PhoneConfigurationProfile.Classroom)
             {
-                await context.ReportProgressAsync("Resolving classroom policy and owner", 1, 3);
+                await context.ReportActivityAsync(new("check-phone", "Resolving classroom policy and owner", 1, 3));
                 var buildingPatterns = await LoadBuildingPatternsAsync(context);
                 var compliancePolicies = PhoneConfigurationChecks.ParseTemplateCompliancePolicies(
                     context.Configuration.GetValueOrDefault("template-compliance-policies") ?? "{}");
@@ -2014,7 +2020,7 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 {
                     voiceMailProfiles.Add(resource.Name);
                 }
-                await context.ReportProgressAsync("Evaluating classroom configuration", 2, 3);
+                await context.ReportActivityAsync(new("check-phone", "Evaluating classroom configuration", 2, 3));
                 results = PhoneConfigurationChecks.EvaluateClassroom(
                     phone,
                     owner,
@@ -2028,20 +2034,20 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
             }
             else
             {
-                await context.ReportProgressAsync("Resolving phone assignment", 1, 3);
+                await context.ReportActivityAsync(new("check-phone", "Resolving phone assignment", 1, 3));
                 var assignment = PhoneConfigurationChecks.ResolvePlaceholderAssignment(
                     phone,
                     context.Configuration.GetValueOrDefault("phone-check-placeholder") ?? "{}");
                 var roomPartitions = PhoneConfigurationChecks.ParseRoomPartitions(
                     context.Configuration.GetValueOrDefault("room-partitions") ?? "{}");
-                await context.ReportProgressAsync("Evaluating classroom configuration", 2, 3);
+                await context.ReportActivityAsync(new("check-phone", "Evaluating classroom configuration", 2, 3));
                 results = PhoneConfigurationChecks.Evaluate(
                     profile,
                     phone,
                     assignment,
                     roomPartitions);
             }
-            await context.ReportProgressAsync("Phone configuration check complete", 3, 3);
+            await context.ReportActivityAsync(new("check-phone", "Phone configuration check complete", 3, 3));
             return ModuleCommandResult.Render(new ModuleTableResponse(
                 $"{FormatProfile(profile)} check: {phone.Name ?? phoneNameToCheck}",
                 ["CHECK", "EXPECTED", "ACTUAL", "RESULT", "DETAIL"],
