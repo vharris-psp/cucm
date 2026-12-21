@@ -1,0 +1,4 @@
+schema: vt-providers/v2.0
+resolution: local
+provider: vt.local
+offline: disabled
