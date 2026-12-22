@@ -35,9 +35,15 @@ internal static class BuildingConfigurationCommand
 
         if (context.Arguments is ["buildings"])
         {
-            var profiles = await store.LoadEffectiveAsync(
+            // This screen is the repair/migration path, so an invalid legacy 'building-patterns'
+            // value must not block it: show the (possibly empty) profiles plus a warning row instead.
+            var legacyValid = BuildingProfileStore.TryParseLegacy(
                 legacyConfiguration,
-                context.CancellationToken);
+                out var legacyProfiles,
+                out var legacyError);
+            var profiles = store.Exists
+                ? await store.LoadAsync(context.CancellationToken)
+                : legacyProfiles;
             var source = store.Exists ? "Local profile store" : "Legacy module setting";
             var rows = profiles
                 .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
@@ -58,8 +64,23 @@ internal static class BuildingConfigurationCommand
                 "add",
                 ["<Add building>", string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, string.Empty],
                 ["configure", "buildings", "add"]));
-            if (!string.IsNullOrWhiteSpace(legacyConfiguration) &&
-                PhoneConfigurationChecks.ParseBuildingPatterns(legacyConfiguration).Count > 0)
+            if (!legacyValid)
+            {
+                rows.Add(new ModuleTableRow(
+                    "legacy-invalid",
+                    [
+                        store.Exists
+                            ? "<Legacy setting invalid - ignored>"
+                            : "<Legacy setting invalid>",
+                        string.Empty,
+                        string.Empty,
+                        string.Empty,
+                        string.Empty,
+                        string.Empty,
+                        legacyError!,
+                    ]));
+            }
+            else if (legacyProfiles.Count > 0)
             {
                 rows.Add(new ModuleTableRow(
                     "import",
@@ -400,8 +421,7 @@ internal static class BuildingConfigurationCommand
 
         if (context.Arguments is ["buildings", "import-review"])
         {
-            var legacyProfiles = PhoneConfigurationChecks.ParseBuildingPatterns(
-                legacyConfiguration ?? "{}");
+            var legacyProfiles = BuildingProfileStore.ParseLegacy(legacyConfiguration);
             if (legacyProfiles.Count == 0)
             {
                 throw new InvalidOperationException(
@@ -412,8 +432,7 @@ internal static class BuildingConfigurationCommand
 
         if (context.Arguments is ["buildings", "import-save"])
         {
-            var legacyProfiles = PhoneConfigurationChecks.ParseBuildingPatterns(
-                legacyConfiguration ?? "{}");
+            var legacyProfiles = BuildingProfileStore.ParseLegacy(legacyConfiguration);
             if (legacyProfiles.Count == 0)
             {
                 throw new InvalidOperationException(

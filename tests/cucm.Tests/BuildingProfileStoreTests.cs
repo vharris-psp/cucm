@@ -72,6 +72,32 @@ public sealed class BuildingProfileStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task LoadEffectiveAsyncWithInvalidLegacyAndNoStoreFailsWithRepairHint()
+    {
+        var store = new BuildingProfileStore(_directory);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => store.LoadEffectiveAsync("c"));
+
+        Assert.Contains("'building-patterns' contains invalid JSON", exception.Message);
+        Assert.Contains("vt module configure cucm", exception.Message);
+        Assert.Contains("'vt cucm configure' > Buildings", exception.Message);
+    }
+
+    [Fact]
+    public async Task LoadEffectiveAsyncIgnoresInvalidLegacyWhenStoreExists()
+    {
+        var store = new BuildingProfileStore(_directory);
+        await store.SaveAsync(
+            "CE",
+            new BuildingPattern("CE-Rooms", ["CentralElem_SRST"], DevicePoolName: "CentralElem_SRST"));
+
+        var profiles = await store.LoadEffectiveAsync("c");
+
+        Assert.Equal("CE-Rooms", Assert.Single(profiles).Value.RoutePartitionName);
+    }
+
+    [Fact]
     public async Task DeleteAsyncKeepsEmptyLocalStoreAuthoritative()
     {
         var store = new BuildingProfileStore(_directory);

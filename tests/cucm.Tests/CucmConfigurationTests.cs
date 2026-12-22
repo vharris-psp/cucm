@@ -55,6 +55,20 @@ public sealed class CucmConfigurationTests
     }
 
     [Fact]
+    public void FromModuleConfigurationToleratesInvalidLegacyBuildingPatterns()
+    {
+        var configuration = CucmConfiguration.FromModuleConfiguration(new Dictionary<string, string>(BaseValues)
+        {
+            ["building-patterns"] = "c",
+            ["css-activation-policy-choices"] = "Use System Default, Use Activated CSS",
+        });
+
+        Assert.Empty(configuration.BuildingPatterns);
+        Assert.Contains("invalid JSON", configuration.BuildingPatternsError);
+        Assert.Equal(["Use System Default", "Use Activated CSS"], configuration.CssActivationPolicyChoices);
+    }
+
+    [Fact]
     public void FromModuleConfigurationAcceptsLegacyCommaSeparatedScanPartitions()
     {
         var configuration = CucmConfiguration.FromModuleConfiguration(new Dictionary<string, string>(BaseValues)

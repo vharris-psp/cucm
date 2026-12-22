@@ -47,12 +47,14 @@ return await ModuleApplication
         "Deprecated: use 'vt cucm configure defaults' instead, which offers a picker built from " +
             "your actual line templates and takes precedence once saved there. Name of the " +
             "room-kind line template supplying shared external-mask and voicemail defaults; the " +
-            "classroom workflow derives room identity from the selected location.")
+            "classroom workflow derives room identity from the selected location.",
+        required: false)
     .Setting(
         "classroom-user-line-template",
         "Deprecated: use 'vt cucm configure defaults' instead, which offers a picker built from " +
             "your actual line templates and takes precedence once saved there. Name of the " +
-            "user-kind line template used by the classroom workflow.")
+            "user-kind line template used by the classroom workflow.",
+        required: false)
     .Setting(
         "phone-check-placeholder",
         "Legacy JSON assignment used only by the basic-room checker",
@@ -4377,7 +4379,9 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
 static string RequireModuleDefault(string? value, string key) =>
     !string.IsNullOrWhiteSpace(value)
         ? value.Trim()
-        : throw new InvalidOperationException($"CUCM setting '{key}' is required for the classroom workflow.");
+        : throw new InvalidOperationException(
+            $"CUCM setting '{key}' is required for the classroom workflow. Set it with " +
+            "'vt cucm configure' > Defaults.");
 
 static async Task<UserDidSelection> SelectUserDidForPhoneAsync(
     ModuleContext context,

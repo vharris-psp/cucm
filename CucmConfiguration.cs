@@ -27,9 +27,20 @@ internal sealed record CucmConfiguration(
     int? UserDidNoAnswerRingDurationSeconds,
     IReadOnlyList<string> CssActivationPolicyChoices)
 {
+    // Set when the legacy 'building-patterns' setting is invalid; BuildingPatterns is then empty.
+    internal string? BuildingPatternsError { get; init; }
+
     internal static CucmConfiguration FromModuleConfiguration(IReadOnlyDictionary<string, string> configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
+
+        // Tolerant: a stray legacy 'building-patterns' value must not block callers that only need
+        // other settings. The parse error is kept in BuildingPatternsError for callers that need
+        // buildings (they should use BuildingProfileStore.LoadEffectiveAsync, which fails actionably).
+        BuildingProfileStore.TryParseLegacy(
+            Value(configuration, "building-patterns"),
+            out var buildingPatterns,
+            out var buildingPatternsError);
 
         return new CucmConfiguration(
             Value(configuration, "publisher") ?? string.Empty,
@@ -37,7 +48,7 @@ internal sealed record CucmConfiguration(
             Value(configuration, "axl-version") ?? string.Empty,
             Value(configuration, "trusted-certificate"),
             PhoneConfigurationChecks.ParseRoomPartitions(Value(configuration, "room-partitions") ?? "{}"),
-            PhoneConfigurationChecks.ParseBuildingPatterns(Value(configuration, "building-patterns") ?? "{}"),
+            buildingPatterns,
             PhoneConfigurationChecks.ParseTemplateCompliancePolicies(
                 Value(configuration, "template-compliance-policies") ?? "{}"),
             PhoneConfigurationChecks.ParseLineTemplates(Value(configuration, "line-templates") ?? "{}"),
@@ -53,7 +64,10 @@ internal sealed record CucmConfiguration(
             Value(configuration, "user-did-forward-css"),
             Value(configuration, "user-did-css-activation-policy"),
             ParseNullableInt(Value(configuration, "user-did-no-answer-ring-duration")),
-            ParseCommaSeparatedList(Value(configuration, "css-activation-policy-choices")));
+            ParseCommaSeparatedList(Value(configuration, "css-activation-policy-choices")))
+        {
+            BuildingPatternsError = buildingPatternsError,
+        };
     }
 
     private static string? Value(IReadOnlyDictionary<string, string> configuration, string key) =>

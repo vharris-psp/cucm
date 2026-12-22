@@ -13,7 +13,46 @@ internal sealed class BuildingProfileStore(string dataDirectory)
         CancellationToken ct = default) =>
         Exists
             ? await LoadAsync(ct)
-            : PhoneConfigurationChecks.ParseBuildingPatterns(legacyConfiguration ?? "{}");
+            : ParseLegacy(legacyConfiguration);
+
+    internal const string LegacyRepairHint =
+        "Run 'vt module configure cucm' and set 'building-patterns' to valid JSON (or '{}'), or run " +
+        "'vt cucm configure' > Buildings to add or import building profiles.";
+
+    // Parses the legacy 'building-patterns' setting, appending the repair path to any parse error so
+    // commands that actually need buildings fail with an actionable message.
+    internal static IReadOnlyDictionary<string, BuildingPattern> ParseLegacy(string? legacyConfiguration)
+    {
+        try
+        {
+            return PhoneConfigurationChecks.ParseBuildingPatterns(legacyConfiguration ?? "{}");
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidOperationException($"{exception.Message} {LegacyRepairHint}", exception);
+        }
+    }
+
+    // Non-throwing variant for callers that only optionally use the legacy setting (e.g. offering an
+    // import action, or a typed configuration snapshot) and must not be blocked by a stray value.
+    internal static bool TryParseLegacy(
+        string? legacyConfiguration,
+        out IReadOnlyDictionary<string, BuildingPattern> profiles,
+        out string? error)
+    {
+        try
+        {
+            profiles = ParseLegacy(legacyConfiguration);
+            error = null;
+            return true;
+        }
+        catch (InvalidOperationException exception)
+        {
+            profiles = new Dictionary<string, BuildingPattern>(StringComparer.OrdinalIgnoreCase);
+            error = exception.Message;
+            return false;
+        }
+    }
 
     internal async Task<IReadOnlyDictionary<string, BuildingPattern>> LoadAsync(
         CancellationToken ct = default)

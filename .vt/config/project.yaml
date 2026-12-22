@@ -22,4 +22,5 @@ sign:
     entitlements: .vt/config/module-entitlements.plist
   identity: 'Developer ID Application: Petoskey Public Schools (8BP6XWVQT9)'
   package_identifier: org.vtools.cucm
+  notary_profile: vt-notary
 ...

@@ -32,6 +32,57 @@ public sealed class BuildingConfigurationCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task BuildingsScreenStaysUsableWhenLegacySettingIsInvalidAndNoStoreExists()
+    {
+        using var cucm = CreateCucm();
+        var outcome = await BuildingConfigurationCommand.ExecuteAsync(
+            CreateContext(["buildings"], legacyConfiguration: "c"),
+            cucm);
+
+        var response = Assert.IsType<ModuleTableResponse>(
+            Assert.IsType<ModuleCommandResult>(outcome).Response);
+        Assert.Contains(response.Rows, row => row.Id == "add");
+        Assert.DoesNotContain(response.Rows, row => row.Id == "import");
+        var warning = Assert.Single(response.Rows, row => row.Id == "legacy-invalid");
+        Assert.Equal("<Legacy setting invalid>", warning.Cells[0]);
+        Assert.Contains("vt module configure cucm", warning.Cells[6]);
+        Assert.Null(warning.Arguments);
+    }
+
+    [Fact]
+    public async Task BuildingsScreenIgnoresInvalidLegacySettingWhenStoreExists()
+    {
+        await new BuildingProfileStore(_directory).ReplaceAsync(new Dictionary<string, BuildingPattern>
+        {
+            ["CE"] = new("CE-Rooms", ["CentralElem_SRST"], DevicePoolName: "CentralElem_SRST"),
+        });
+        using var cucm = CreateCucm();
+        var outcome = await BuildingConfigurationCommand.ExecuteAsync(
+            CreateContext(["buildings"], legacyConfiguration: "c"),
+            cucm);
+
+        var response = Assert.IsType<ModuleTableResponse>(
+            Assert.IsType<ModuleCommandResult>(outcome).Response);
+        Assert.Equal("Local profile store", Assert.Single(response.Rows, row => row.Id == "CE").Cells[6]);
+        Assert.Equal(
+            "<Legacy setting invalid - ignored>",
+            Assert.Single(response.Rows, row => row.Id == "legacy-invalid").Cells[0]);
+    }
+
+    [Fact]
+    public async Task ImportReviewWithInvalidLegacySettingFailsWithRepairHint()
+    {
+        using var cucm = CreateCucm();
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await BuildingConfigurationCommand.ExecuteAsync(
+                CreateContext(["buildings", "import-review"], legacyConfiguration: "c"),
+                cucm));
+
+        Assert.Contains("invalid JSON", exception.Message);
+        Assert.Contains(BuildingProfileStore.LegacyRepairHint, exception.Message);
+    }
+
+    [Fact]
     public async Task LocationRowRoutesToDevicePoolSelector()
     {
         using var cucm = CreateCucm();
@@ -262,7 +313,9 @@ public sealed class BuildingConfigurationCommandTests : IDisposable
         Assert.Equal(expected, ModuleDefaultsConfigurationCommand.LoadingStatus([route]));
     }
 
-    private ModuleContext CreateContext(IReadOnlyList<string> arguments) =>
+    private ModuleContext CreateContext(
+        IReadOnlyList<string> arguments,
+        string legacyConfiguration = LegacyConfiguration) =>
         new(
             arguments,
             TextWriter.Null,
@@ -270,7 +323,7 @@ public sealed class BuildingConfigurationCommandTests : IDisposable
             CancellationToken.None,
             new Dictionary<string, string>
             {
-                ["building-patterns"] = LegacyConfiguration,
+                ["building-patterns"] = legacyConfiguration,
             },
             new Dictionary<string, string>(),
             new Dictionary<string, string>(),
