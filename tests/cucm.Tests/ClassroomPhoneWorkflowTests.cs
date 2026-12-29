@@ -70,6 +70,7 @@ public sealed class ClassroomPhoneWorkflowTests
                 "phone.device-pool",
                 "phone.location",
                 "phone.button-template",
+                "phone.device-css",
                 "room.dn",
                 "room.partition",
                 "room.description",
@@ -983,6 +984,125 @@ public sealed class ClassroomPhoneWorkflowTests
     public void ReviewMarksActualChangesUsingPlainText(string action, string expected) =>
         Assert.Equal(expected, ClassroomReview.FormatAction(new("key", "field", "current", "target", action)));
 
+    [Fact]
+    public void PlannerRefusesToPlanWithoutDeviceCallingSearchSpace()
+    {
+        var input = CreateInput() with { DeviceCallingSearchSpace = null };
+
+        var exception = Assert.Throws<InvalidOperationException>(() => ClassroomPhonePlanner.Create(input));
+
+        Assert.Contains("building 'HS'", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("'vt cucm configure' > Buildings", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PlannerAppliesBuildingCssToPhoneDeviceNotUserDn()
+    {
+        var input = CreateInput() with
+        {
+            CurrentDeviceCallingSearchSpaceName = "Old_Device_CSS",
+            DeviceCallingSearchSpace = new DeviceCallingSearchSpaceResolution(
+                "HS_Internal_Local_231_FAC",
+                DeviceCallingSearchSpaceSource.Building),
+        };
+
+        var plan = ClassroomPhonePlanner.Create(input);
+
+        Assert.True(plan.UpdateDeviceCallingSearchSpace);
+        Assert.Equal("HS_Internal_Local_231_FAC", plan.DeviceCallingSearchSpaceName);
+        // The user DN keeps its own (inventory/global) CSS; the building CSS never lands on the line.
+        Assert.Equal("Users-CSS", plan.UserLine!.CallingSearchSpaceName);
+        Assert.Null(plan.RoomLine.CallingSearchSpaceName);
+        var change = Assert.Single(plan.Changes, change => change.Key == "phone.device-css");
+        Assert.Equal("Old_Device_CSS", change.Current);
+        Assert.Equal("HS_Internal_Local_231_FAC", change.Target);
+        Assert.Equal("Update", change.Action);
+        Assert.Contains("building HS", change.Field, StringComparison.Ordinal);
+
+        var writer = new RecordingWriter();
+        await ClassroomPhoneExecutor.ExecuteAsync(plan, writer);
+        Assert.Equal("phone-device-css", writer.Calls[1]);
+        Assert.Equal("phone-profile", writer.Calls[0]);
+    }
+
+    [Fact]
+    public void PlannerSkipsDeviceCssWriteWhenAlreadyApplied()
+    {
+        var plan = ClassroomPhonePlanner.Create(CreateInput());
+
+        Assert.False(plan.UpdateDeviceCallingSearchSpace);
+        Assert.Equal(
+            "No change",
+            Assert.Single(plan.Changes, change => change.Key == "phone.device-css").Action);
+    }
+
+    [Fact]
+    public void DeviceCssChangeIsPartOfReviewedFingerprint()
+    {
+        var first = ClassroomPhonePlanner.Create(CreateInput());
+        var other = ClassroomPhonePlanner.Create(CreateInput() with
+        {
+            DeviceCallingSearchSpace = new DeviceCallingSearchSpaceResolution(
+                "Other_CSS",
+                DeviceCallingSearchSpaceSource.ModuleDefault),
+        });
+
+        Assert.NotEqual(first.Fingerprint, other.Fingerprint);
+    }
+
+    [Fact]
+    public void SaveNavigationCarriesOnlyOneTimeSelectedDeviceCss()
+    {
+        var building = ClassroomPhonePlanner.Create(CreateInput());
+        var selected = ClassroomPhonePlanner.Create(CreateInput() with
+        {
+            DeviceCallingSearchSpace = new DeviceCallingSearchSpaceResolution(
+                "Picked_CSS",
+                DeviceCallingSearchSpaceSource.Selected),
+        });
+
+        Assert.Equal(8, ClassroomWorkflowNavigation.Save(building).Count);
+        var selectedRoute = ClassroomWorkflowNavigation.Save(selected);
+        Assert.Equal(9, selectedRoute.Count);
+        Assert.Equal("Picked_CSS", selectedRoute[^1]);
+    }
+
+    [Fact]
+    public async Task SharedRoomPlanAlsoAppliesDeviceCss()
+    {
+        var plan = ClassroomPhonePlanner.Create(CreateSharedRoomInput() with
+        {
+            CurrentDeviceCallingSearchSpaceName = null,
+        });
+
+        Assert.True(plan.UpdateDeviceCallingSearchSpace);
+        var writer = new RecordingWriter();
+        await ClassroomPhoneExecutor.ExecuteAsync(plan, writer);
+        Assert.Contains("phone-device-css", writer.Calls);
+    }
+
+    [Fact]
+    public async Task DeviceCssWriterSendsPhoneLevelCallingSearchSpace()
+    {
+        var plan = ClassroomPhonePlanner.Create(CreateInput() with
+        {
+            CurrentDeviceCallingSearchSpaceName = null,
+        });
+        var handler = new RecordingCucmHandler();
+        using var cucm = CreateCucm(handler);
+        var writer = new CucmClassroomPhoneWriter(cucm, new UserDidStore(Path.GetTempPath()));
+
+        await writer.UpdateDeviceCallingSearchSpaceAsync(plan, CancellationToken.None);
+
+        var request = XDocument.Parse(handler.RequestBody!);
+        var operation = Assert.Single(request.Descendants(), element => element.Name.LocalName == "updatePhone");
+        Assert.Equal("SEP0001", operation.Elements().Single(element => element.Name.LocalName == "name").Value);
+        Assert.Equal(
+            "HS_Internal_Local_231_FAC",
+            operation.Elements().Single(element => element.Name.LocalName == "callingSearchSpaceName").Value);
+        Assert.DoesNotContain(request.Descendants(), element => element.Name.LocalName is "lines" or "line");
+    }
+
     private static ClassroomPhonePlanInput CreateSharedRoomInput()
     {
         var input = CreateInput();
@@ -1244,7 +1364,11 @@ public sealed class ClassroomPhoneWorkflowTests
             "HS",
             "130",
             roomTemplate,
-            userTemplate);
+            userTemplate,
+            DeviceCallingSearchSpace: new DeviceCallingSearchSpaceResolution(
+                "HS_Internal_Local_231_FAC",
+                DeviceCallingSearchSpaceSource.Building),
+            CurrentDeviceCallingSearchSpaceName: "HS_Internal_Local_231_FAC");
     }
 
     private static CucmPhoneLineAppearance ToAppearance(ClassroomLinePlan line) =>
@@ -1320,6 +1444,10 @@ public sealed class ClassroomPhoneWorkflowTests
         public Task UpdatePhoneProfileAsync(
             ClassroomPhonePlan plan,
             CancellationToken cancellationToken) => Record("phone-profile");
+
+        public Task UpdateDeviceCallingSearchSpaceAsync(
+            ClassroomPhonePlan plan,
+            CancellationToken cancellationToken) => Record("phone-device-css");
 
         public Task CreateDirectoryNumberAsync(
             ClassroomLinePlan line,

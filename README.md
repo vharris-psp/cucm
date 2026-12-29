@@ -160,13 +160,16 @@ The stored shape is:
       "locationName": "PHS",
       "phoneTemplateName": "Standard 7841 SIP 1DN-1SdBLF-2DN",
       "roomExternalPhoneNumberMask": "2313482160",
-      "allCallNumber": "2313480199"
+      "allCallNumber": "2313480199",
+      "deviceCallingSearchSpaceName": "HS_Internal_Local_231_FAC"
     }
   }
 }
 ```
 
 The selected building's `devicePoolName`, `locationName`, and `phoneTemplateName` are assigned to the phone before its room line is configured. This keeps device-pool-controlled routing, media location, and button layout aligned with the room location. The `devicePools` list contains any additional existing pools that should resolve back to that building for audits; all mappings must remain disjoint. `roomExternalPhoneNumberMask` and `allCallNumber` are both optional and specific to this building (see the classroom workflow section above); the add/edit wizard prompts for each but accepts a blank value to leave it unconfigured.
+
+`deviceCallingSearchSpaceName` is the building's **phone device** calling search space (CUCM Phone → Calling Search Space), so calls route by the phone's physical location; it is never applied to the user DN, which keeps its own DN/default CSS. Set it through `vt cucm configure` → **Buildings** → **Building device calling search space**, or set a fallback for every building with **Defaults** → **Default device calling search space (phone)**. Resolution is building → module default. Classroom/Shared Room review shows it as a `phone.device-css` row; if neither is set, the interactive review prompts with a live CSS selector and offers **Save to building and continue** or **Use once**, while a direct `classroom-apply` fails with an error naming the building. Adding, provisioning, or changing a phone's device pool also sets the resolved device CSS when the pool maps to exactly one building. `phones check … classroom` reports a **Device calling search space** row. Profiles written by 0.12.2 stored this value as `userCallingSearchSpaceName`; it is still read and is rewritten as `deviceCallingSearchSpaceName` on the next save.
 
 The legacy `building-patterns` setting's `devicePools` also accepts a bracket-free comma-separated string (e.g. `"HighSchool,HighSchool_SRST"`) in place of a JSON array — `vt module configure`'s value prompt crashes on a setting whose raw value contains literal `[`/`]` characters, so this form is required if you edit `building-patterns` through `vt module configure` rather than hand-editing the YAML file directly. `building-profiles.json` (the migrated local store) isn't affected, since it's never rendered by that generic prompt.
 

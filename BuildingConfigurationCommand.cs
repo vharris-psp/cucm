@@ -131,10 +131,10 @@ internal static class BuildingConfigurationCommand
                 new("code", ["Code", selectedCode]),
                 new("partition", ["Room route partition", profile.RoutePartitionName]),
                 new(
-                    "user-css",
-                    ["Building user-line calling search space",
-                        profile.UserCallingSearchSpaceName ?? "<not configured>"],
-                    ["configure", "buildings", "edit-user-css", selectedCode]),
+                    "device-css",
+                    ["Building device calling search space",
+                        profile.DeviceCallingSearchSpaceName ?? "<not configured>"],
+                    ["configure", "buildings", "edit-device-css", selectedCode]),
                 new("target-pool", ["Classroom target device pool", profile.DevicePoolName ?? "<not configured>"]),
                 new(
                     "location",
@@ -208,14 +208,14 @@ internal static class BuildingConfigurationCommand
                 context.CancellationToken));
         }
 
-        if (context.Arguments is ["buildings", "edit-user-css", var cssCode])
+        if (context.Arguments is ["buildings", "edit-device-css", var cssCode])
         {
             var rows = new List<ModuleTableRow>
             {
                 new(
                     "none",
-                    ["<None>", "Leave the global/user-DN CSS fallback in effect"],
-                    ["configure", "buildings", "user-css-review", cssCode, ""]),
+                    ["<None>", "Fall back to the module default device CSS ('vt cucm configure' > Defaults)"],
+                    ["configure", "buildings", "device-css-review", cssCode, ""]),
             };
             foreach (var css in await resourceQueries.ListCallingSearchSpacesAsync(
                 context.CancellationToken))
@@ -225,35 +225,35 @@ internal static class BuildingConfigurationCommand
                     rows.Add(new ModuleTableRow(
                         css.Uuid ?? $"calling-search-space:{css.Name}",
                         [css.Name, Clean(css.Description)],
-                        ["configure", "buildings", "user-css-review", cssCode, css.Name]));
+                        ["configure", "buildings", "device-css-review", cssCode, css.Name]));
                 }
             }
             return ModuleCommandResult.Render(new ModuleTableResponse(
-                $"Building user-line calling search space for {NormalizeCode(cssCode)}",
+                $"Building device calling search space for {NormalizeCode(cssCode)}",
                 ["CALLING SEARCH SPACE", "DESCRIPTION"],
                 rows));
         }
 
         if (context.Arguments is
-            ["buildings", "user-css-review", var cssReviewCode, var cssReviewName])
+            ["buildings", "device-css-review", var cssReviewCode, var cssReviewName])
         {
             var profiles = await store.LoadEffectiveAsync(
                 legacyConfiguration,
                 context.CancellationToken);
             var profile = RequireProfile(profiles, NormalizeCode(cssReviewCode));
             return ModuleCommandResult.Render(new ModuleTableResponse(
-                $"Review user-line CSS for {NormalizeCode(cssReviewCode)}",
+                $"Review device CSS for {NormalizeCode(cssReviewCode)}",
                 ["ACTION", "CURRENT", "TARGET"],
                 [
                     new ModuleTableRow(
                         "save",
                         [
-                            "Save building user-line calling search space",
-                            profile.UserCallingSearchSpaceName ?? "<not configured>",
+                            "Save building device calling search space",
+                            profile.DeviceCallingSearchSpaceName ?? "<not configured>",
                             string.IsNullOrWhiteSpace(cssReviewName) ? "<not configured>" : cssReviewName,
                         ],
                         [
-                            "configure", "buildings", "user-css-save",
+                            "configure", "buildings", "device-css-save",
                             cssReviewCode, cssReviewName,
                         ]),
                 ],
@@ -261,7 +261,7 @@ internal static class BuildingConfigurationCommand
         }
 
         if (context.Arguments is
-            ["buildings", "user-css-save", var cssSaveCode, var cssSaveName])
+            ["buildings", "device-css-save", var cssSaveCode, var cssSaveName])
         {
             var profiles = (await store.LoadEffectiveAsync(
                 legacyConfiguration,
@@ -273,12 +273,12 @@ internal static class BuildingConfigurationCommand
             var profile = RequireProfile(profiles, code);
             profiles[code] = profile with
             {
-                UserCallingSearchSpaceName =
+                DeviceCallingSearchSpaceName =
                     string.IsNullOrWhiteSpace(cssSaveName) ? null : cssSaveName.Trim(),
             };
             await store.ReplaceAsync(profiles, context.CancellationToken);
             return ModuleCommandResult.Ok(
-                $"Saved building user-line calling search space for '{code}': " +
+                $"Saved building device calling search space for '{code}': " +
                 (string.IsNullOrWhiteSpace(cssSaveName)
                     ? "<not configured>"
                     : cssSaveName.Trim()) +
@@ -447,7 +447,7 @@ internal static class BuildingConfigurationCommand
                 reviewMaskRaw,
                 reviewAllCallRaw,
                 reviewAllCallPartitionRaw,
-                profiles[NormalizeCode(reviewCode)].UserCallingSearchSpaceName);
+                profiles[NormalizeCode(reviewCode)].DeviceCallingSearchSpaceName);
             EnsurePoolsAreUnambiguous(profiles, reviewCode, profile);
             return ModuleCommandResult.Render(CreateReviewResponse(reviewCode, profile));
         }
@@ -470,7 +470,7 @@ internal static class BuildingConfigurationCommand
                 savePartition, saveTargetPool, saveLocation, savePoolsRaw,
                 saveTemplate, saveMaskRaw, saveAllCallRaw, saveAllCallPartitionRaw,
                 profiles.TryGetValue(NormalizeCode(saveCode), out var existingProfile)
-                    ? existingProfile.UserCallingSearchSpaceName
+                    ? existingProfile.DeviceCallingSearchSpaceName
                     : null);
             EnsurePoolsAreUnambiguous(profiles, saveCode, profile);
             profiles[NormalizeCode(saveCode)] = profile;
@@ -543,6 +543,7 @@ internal static class BuildingConfigurationCommand
         ["buildings", "edit-device-pool", ..] => "Loading CUCM device pools",
         ["buildings", "edit-recognized", ..] => "Loading recognized device pools",
         ["buildings", "edit-template", ..] => "Loading CUCM phone button templates",
+        ["buildings", "edit-device-css", ..] => "Loading CUCM calling search spaces",
         ["buildings", "edit-mask", var code, ..] => $"Loading external call mask for '{code}'",
         ["buildings", "edit-allcall", var code, ..] => $"Loading All Call number for '{code}'",
         ["buildings", "edit-review", var code, ..] => $"Loading building profile review for '{code}'",
@@ -649,7 +650,7 @@ internal static class BuildingConfigurationCommand
         string? roomExternalPhoneNumberMaskRaw = null,
         string? allCallNumberRaw = null,
         string? allCallRoutePartitionNameRaw = null,
-        string? userCallingSearchSpaceName = null)
+        string? deviceCallingSearchSpaceName = null)
     {
         var pools = recognizedPoolsRaw
             .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -669,9 +670,9 @@ internal static class BuildingConfigurationCommand
                 string.IsNullOrWhiteSpace(allCallRoutePartitionNameRaw)
                 ? null
                 : allCallRoutePartitionNameRaw.Trim(),
-            string.IsNullOrWhiteSpace(userCallingSearchSpaceName)
+            string.IsNullOrWhiteSpace(deviceCallingSearchSpaceName)
                 ? null
-                : userCallingSearchSpaceName.Trim());
+                : deviceCallingSearchSpaceName.Trim());
     }
 
     private static void EnsurePoolsAreUnambiguous(

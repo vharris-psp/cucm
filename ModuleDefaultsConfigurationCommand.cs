@@ -37,6 +37,14 @@ internal static class ModuleDefaultsConfigurationCommand
                         ["Calling search space", Display(defaults.CallingSearchSpace), source],
                         ["configure", "defaults", "edit-css"]),
                     new ModuleTableRow(
+                        "device-css",
+                        [
+                            "Default device calling search space (phone)",
+                            Display(defaults.DeviceCallingSearchSpace),
+                            source,
+                        ],
+                        ["configure", "defaults", "edit-device-css"]),
+                    new ModuleTableRow(
                         "voicemail",
                         ["Voicemail profile", Display(defaults.VoiceMailProfile), source],
                         ["configure", "defaults", "edit-voicemail"]),
@@ -101,6 +109,15 @@ internal static class ModuleDefaultsConfigurationCommand
                 context.CancellationToken,
                 "Select default calling search space",
                 ModuleDefaultsField.CallingSearchSpace,
+                (resources, ct) => resources.ListCallingSearchSpacesAsync(ct)));
+        }
+        if (context.Arguments is ["edit-device-css"])
+        {
+            return ModuleCommandResult.Render(await CreateResourceSelectorAsync(
+                resourceQueries,
+                context.CancellationToken,
+                "Select default phone device calling search space (used when the building has none)",
+                ModuleDefaultsField.DeviceCallingSearchSpace,
                 (resources, ct) => resources.ListCallingSearchSpacesAsync(ct)));
         }
         if (context.Arguments is ["edit-voicemail"])
@@ -201,6 +218,7 @@ internal static class ModuleDefaultsConfigurationCommand
         [] => "Loading module defaults",
         ["edit-partition"] => "Loading CUCM route partitions",
         ["edit-css"] => "Loading CUCM calling search spaces",
+        ["edit-device-css"] => "Loading CUCM calling search spaces",
         ["edit-voicemail"] => "Loading CUCM voicemail profiles",
         ["edit-forward-css"] => "Loading CUCM forward calling search spaces",
         ["edit-activation-policy"] => "Loading CSS activation policy choices",
@@ -271,6 +289,7 @@ internal static class ModuleDefaultsConfigurationCommand
         ModuleDefaultsField.ScanPartitions => "scan-partitions",
         ModuleDefaultsField.ClassroomRoomLineTemplate => "classroom-room-line-template",
         ModuleDefaultsField.ClassroomUserLineTemplate => "classroom-user-line-template",
+        ModuleDefaultsField.DeviceCallingSearchSpace => "device-css",
         _ => throw new ArgumentOutOfRangeException(nameof(field)),
     };
 
@@ -286,6 +305,7 @@ internal static class ModuleDefaultsConfigurationCommand
         "scan-partitions" => ModuleDefaultsField.ScanPartitions,
         "classroom-room-line-template" => ModuleDefaultsField.ClassroomRoomLineTemplate,
         "classroom-user-line-template" => ModuleDefaultsField.ClassroomUserLineTemplate,
+        "device-css" => ModuleDefaultsField.DeviceCallingSearchSpace,
         _ => throw new InvalidOperationException($"Unknown user DID default field '{fieldName}'."),
     };
 

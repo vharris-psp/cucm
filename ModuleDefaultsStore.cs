@@ -12,6 +12,7 @@ internal enum ModuleDefaultsField
     NoAnswerRingDurationSeconds,
     ClassroomRoomLineTemplate,
     ClassroomUserLineTemplate,
+    DeviceCallingSearchSpace,
 }
 
 // A single set of "vt cucm dids"/classroom defaults (partition, CSS, voicemail profile, forward
@@ -31,7 +32,10 @@ internal sealed record ModuleDefaults(
     string? CallingSearchSpaceActivationPolicy = null,
     int? NoAnswerRingDurationSeconds = null,
     string? ClassroomRoomLineTemplate = null,
-    string? ClassroomUserLineTemplate = null)
+    string? ClassroomUserLineTemplate = null,
+    // Phone device-level CSS (AXL phone callingSearchSpaceName) used when a phone's building
+    // profile has no 'deviceCallingSearchSpaceName'. Module-store only; no legacy setting.
+    string? DeviceCallingSearchSpace = null)
 {
     public IReadOnlyList<string> ScanPartitions { get; init; } = ScanPartitions ?? [];
 
@@ -120,6 +124,7 @@ internal sealed class ModuleDefaultsStore(string dataDirectory)
             },
             ModuleDefaultsField.ClassroomRoomLineTemplate => current with { ClassroomRoomLineTemplate = rawValue },
             ModuleDefaultsField.ClassroomUserLineTemplate => current with { ClassroomUserLineTemplate = rawValue },
+            ModuleDefaultsField.DeviceCallingSearchSpace => current with { DeviceCallingSearchSpace = rawValue },
             _ => throw new ArgumentOutOfRangeException(nameof(field)),
         };
         var normalized = Normalize(updated);
@@ -168,7 +173,8 @@ internal sealed class ModuleDefaultsStore(string dataDirectory)
                 ? durationNode.GetInt32()
                 : null,
             ReadString(root, "classroomRoomLineTemplate"),
-            ReadString(root, "classroomUserLineTemplate"));
+            ReadString(root, "classroomUserLineTemplate"),
+            ReadString(root, "deviceCallingSearchSpace"));
     }
 
     private async Task SaveCoreAsync(ModuleDefaults defaults, CancellationToken ct)
@@ -207,6 +213,7 @@ internal sealed class ModuleDefaultsStore(string dataDirectory)
                 }
                 WriteOptional(writer, "classroomRoomLineTemplate", defaults.ClassroomRoomLineTemplate);
                 WriteOptional(writer, "classroomUserLineTemplate", defaults.ClassroomUserLineTemplate);
+                WriteOptional(writer, "deviceCallingSearchSpace", defaults.DeviceCallingSearchSpace);
                 writer.WriteEndObject();
                 await writer.FlushAsync(ct);
             }
@@ -258,6 +265,7 @@ internal sealed class ModuleDefaultsStore(string dataDirectory)
             CallingSearchSpaceActivationPolicy = NormalizeValue(defaults.CallingSearchSpaceActivationPolicy),
             ClassroomRoomLineTemplate = NormalizeValue(defaults.ClassroomRoomLineTemplate),
             ClassroomUserLineTemplate = NormalizeValue(defaults.ClassroomUserLineTemplate),
+            DeviceCallingSearchSpace = NormalizeValue(defaults.DeviceCallingSearchSpace),
         };
 
     private static string ResolvePath(string dataDirectory)

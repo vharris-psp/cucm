@@ -42,7 +42,11 @@ internal sealed record BuildingPattern(
     string? AllCallNumber = null,
     string? LocationName = null,
     string? AllCallRoutePartitionName = null,
-    string? UserCallingSearchSpaceName = null);
+    // Device-level (AXL phone callingSearchSpaceName) CSS for phones in this building, so calls
+    // route by the phone's physical location. 0.12.2 stored this as 'userCallingSearchSpaceName'
+    // and applied it to the user DN; that key is still read (see ReadDeviceCallingSearchSpace)
+    // and migrated to 'deviceCallingSearchSpaceName' on the next save.
+    string? DeviceCallingSearchSpaceName = null);
 
 internal enum TemplateComplianceSlotKind
 {
@@ -281,7 +285,7 @@ internal static class PhoneConfigurationChecks
                     ReadString(property.Value, "allCallNumber"),
                     ReadString(property.Value, "locationName"),
                     ReadString(property.Value, "allCallRoutePartitionName"),
-                    ReadString(property.Value, "userCallingSearchSpaceName"));
+                    ReadDeviceCallingSearchSpace(property.Value));
             }
             return patterns;
         }
@@ -612,6 +616,26 @@ internal static class PhoneConfigurationChecks
                 $"{NonCompliantIndicator} | {compliance.RoomNumber} | {userOrDescription}",
             _ => $"{UnknownIndicator} | {rawText}",
         };
+
+    internal const string DeviceCallingSearchSpaceProperty = "deviceCallingSearchSpaceName";
+
+    // 0.12.2 wrote the same building CSS as 'userCallingSearchSpaceName'; read it as a fallback so
+    // existing building profiles keep their value (now applied at the phone device level).
+    internal const string LegacyUserCallingSearchSpaceProperty = "userCallingSearchSpaceName";
+
+    internal static string? ReadDeviceCallingSearchSpace(JsonElement building)
+    {
+        foreach (var property in new[] { DeviceCallingSearchSpaceProperty, LegacyUserCallingSearchSpaceProperty })
+        {
+            if (building.TryGetProperty(property, out var node) &&
+                node.ValueKind == JsonValueKind.String &&
+                !string.IsNullOrWhiteSpace(node.GetString()))
+            {
+                return node.GetString()!.Trim();
+            }
+        }
+        return null;
+    }
 
     internal static IReadOnlyList<string> FindBuildingCodesForDevicePool(
         IReadOnlyDictionary<string, BuildingPattern> buildingPatterns,

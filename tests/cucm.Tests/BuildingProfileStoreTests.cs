@@ -19,7 +19,7 @@ public sealed class BuildingProfileStoreTests : IDisposable
                 AllCallNumber: " #9000 ",
                 LocationName: " CE ",
                 AllCallRoutePartitionName: " Local ",
-                UserCallingSearchSpaceName: " HS_Internal_Local_231_FAC "));
+                DeviceCallingSearchSpaceName: " HS_Internal_Local_231_FAC "));
 
         var profiles = await store.LoadAsync();
         var profile = Assert.Single(profiles).Value;
@@ -30,7 +30,7 @@ public sealed class BuildingProfileStoreTests : IDisposable
         Assert.Equal("CE", profile.LocationName);
         Assert.Equal("#9000", profile.AllCallNumber);
         Assert.Equal("Local", profile.AllCallRoutePartitionName);
-        Assert.Equal("HS_Internal_Local_231_FAC", profile.UserCallingSearchSpaceName);
+        Assert.Equal("HS_Internal_Local_231_FAC", profile.DeviceCallingSearchSpaceName);
         Assert.True(store.Exists);
     }
 
@@ -112,6 +112,46 @@ public sealed class BuildingProfileStoreTests : IDisposable
         Assert.True(store.Exists);
         Assert.Empty(await store.LoadEffectiveAsync(
             "{\"PHS\":{\"routePartitionName\":\"HS-Rooms\"}}"));
+    }
+
+    [Fact]
+    public async Task Legacy0122UserCssKeyIsReadAsDeviceCssAndRewrittenOnSave()
+    {
+        Directory.CreateDirectory(_directory);
+        var path = Path.Combine(_directory, "building-profiles.json");
+        await File.WriteAllTextAsync(
+            path,
+            "{\"schema\":\"vt-cucm-building-profiles/v1\",\"buildings\":{\"PHS\":{" +
+            "\"routePartitionName\":\"HS-Rooms\",\"devicePools\":[\"HighSchool\"]," +
+            "\"userCallingSearchSpaceName\":\"HS_Internal_Local_231_FAC\"}}}");
+        var store = new BuildingProfileStore(_directory);
+
+        var profiles = await store.LoadAsync();
+        Assert.Equal("HS_Internal_Local_231_FAC", profiles["PHS"].DeviceCallingSearchSpaceName);
+
+        await store.ReplaceAsync(profiles);
+        var saved = await File.ReadAllTextAsync(path);
+        Assert.Contains("\"deviceCallingSearchSpaceName\": \"HS_Internal_Local_231_FAC\"", saved, StringComparison.Ordinal);
+        Assert.DoesNotContain("userCallingSearchSpaceName", saved, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DeviceCssResolvesBuildingThenModuleDefaultThenSelection()
+    {
+        var building = new BuildingPattern("HS-Rooms", [], DeviceCallingSearchSpaceName: "Building_CSS");
+        var unset = new BuildingPattern("HS-Rooms", []);
+        var defaults = new ModuleDefaults(DeviceCallingSearchSpace: "Default_CSS");
+
+        Assert.Equal(
+            new DeviceCallingSearchSpaceResolution("Building_CSS", DeviceCallingSearchSpaceSource.Building),
+            PhoneDeviceCallingSearchSpace.Resolve(building, defaults, "Picked_CSS"));
+        Assert.Equal(
+            new DeviceCallingSearchSpaceResolution("Default_CSS", DeviceCallingSearchSpaceSource.ModuleDefault),
+            PhoneDeviceCallingSearchSpace.Resolve(unset, defaults, "Picked_CSS"));
+        Assert.Equal(
+            new DeviceCallingSearchSpaceResolution("Picked_CSS", DeviceCallingSearchSpaceSource.Selected),
+            PhoneDeviceCallingSearchSpace.Resolve(unset, new ModuleDefaults(), " Picked_CSS "));
+        Assert.Null(PhoneDeviceCallingSearchSpace.Resolve(unset, new ModuleDefaults()));
     }
 
     public void Dispose()

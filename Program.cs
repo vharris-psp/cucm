@@ -438,6 +438,7 @@ static async ValueTask<ModuleCommandOutcome> ProvisionAsync(ModuleContext contex
                 !previousOwnerUserId.Equals(createUserId, StringComparison.OrdinalIgnoreCase);
 
             string? phoneUuid = null;
+            var provisionDeviceCssNote = string.Empty;
             if (createState.IsNewPhone)
             {
                 phoneUuid = await cucm.AddPhoneAsync(
@@ -560,6 +561,18 @@ static async ValueTask<ModuleCommandOutcome> ProvisionAsync(ModuleContext contex
             {
                 createWarnings.Add($"could not ensure a room DN on line 3: {roomException.Message}");
             }
+            if (createState.IsNewPhone)
+            {
+                try
+                {
+                    provisionDeviceCssNote = await ApplyDeviceCallingSearchSpaceForDevicePoolAsync(
+                        context, cucm, createState.PhoneName, createState.DevicePoolName);
+                }
+                catch (Exception cssException) when (cssException is not OperationCanceledException)
+                {
+                    createWarnings.Add($"could not set the device calling search space: {cssException.Message}");
+                }
+            }
             var composedDescription = await ComposeAndApplyPhoneDescriptionAsync(
                 context, cucm, createState.PhoneName, createState.Description, context.CancellationToken);
             return ModuleCommandResult.Ok(
@@ -567,6 +580,7 @@ static async ValueTask<ModuleCommandOutcome> ProvisionAsync(ModuleContext contex
                 $"'{did.Pattern}'" + (string.IsNullOrWhiteSpace(phoneUuid) ? "." : $" ({phoneUuid}).") +
                 (replacingOwner ? $" Replaced previous owner '{previousOwnerUserId}'." : string.Empty) +
                 $" Description: '{composedDescription}'." +
+                provisionDeviceCssNote +
                 (createWarnings.Count == 0
                     ? string.Empty
                     : " WARNING: " + string.Join(" ", createWarnings)));
@@ -2033,6 +2047,22 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                     expectedActivationPolicy,
                     expectedRingDuration,
                     voiceMailProfiles);
+                var checkBuildingCodes = PhoneConfigurationChecks.FindBuildingCodesForDevicePool(
+                    buildingPatterns, phone.DevicePoolName);
+                var checkBuildingCode = checkBuildingCodes.Count == 1 ? checkBuildingCodes[0] : null;
+                var actualDeviceCss = await PhoneDeviceCallingSearchSpace.GetAsync(
+                    cucm, phone.Name ?? phoneNameToCheck, context.CancellationToken);
+                results =
+                [
+                    .. results,
+                    PhoneDeviceCallingSearchSpace.Evaluate(
+                        checkBuildingCode,
+                        checkBuildingCode is null
+                            ? null
+                            : PhoneDeviceCallingSearchSpace.Resolve(
+                                buildingPatterns[checkBuildingCode], userDidDefaults),
+                        actualDeviceCss),
+                ];
             }
             else
             {
@@ -2672,45 +2702,53 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
         }
         if (context.Arguments is
             [
+                "classroom-device-css-choice", var cssChoicePhoneName, var cssChoiceUserId,
+                var cssChoiceBuildingCode, var cssChoiceRoomNumber, var cssChoiceScopeToken, var cssChoiceName,
+            ] && !string.IsNullOrWhiteSpace(cssChoiceName))
+        {
+            return ModuleCommandResult.Render(new ModuleTableResponse(
+                $"Use device calling search space '{cssChoiceName}' for {cssChoicePhoneName}",
+                ["ACTION", "DETAIL"],
+                [
+                    new ModuleTableRow(
+                        "save-building",
+                        [
+                            $"Save to building {cssChoiceBuildingCode} and continue",
+                            "Every phone applied in this building will use this device CSS",
+                        ],
+                        ClassroomWorkflowNavigation.SaveDeviceCallingSearchSpace(
+                            cssChoicePhoneName, cssChoiceUserId, cssChoiceBuildingCode, cssChoiceRoomNumber,
+                            cssChoiceScopeToken, cssChoiceName)),
+                    new ModuleTableRow(
+                        "use-once",
+                        ["Use once (do not save)", "Apply to this phone only; the building stays unconfigured"],
+                        ClassroomWorkflowNavigation.ReviewWithDeviceCallingSearchSpace(
+                            cssChoicePhoneName, cssChoiceUserId, cssChoiceBuildingCode, cssChoiceRoomNumber,
+                            cssChoiceScopeToken, cssChoiceName)),
+                ]));
+        }
+        if (context.Arguments is
+            [
+                "classroom-device-css-save", var cssSavePhoneName, var cssSaveUserId,
+                var cssSaveBuildingCode, var cssSaveRoomNumber, var cssSaveScopeToken, var cssSaveName,
+            ] && !string.IsNullOrWhiteSpace(cssSaveName))
+        {
+            await SaveBuildingDeviceCallingSearchSpaceAsync(context, cssSaveBuildingCode, cssSaveName);
+            return ModuleCommandResult.Render(await CreateClassroomReviewResponseAsync(
+                context, cucm, cssSavePhoneName, cssSaveUserId, cssSaveBuildingCode, cssSaveRoomNumber,
+                cssSaveScopeToken, selectedDeviceCallingSearchSpace: null));
+        }
+        if (context.Arguments is
+            [
                 "classroom-review", var classroomReviewPhoneName, var classroomReviewUserId,
                 var classroomReviewBuildingCode, var classroomReviewRoomNumber, var classroomReviewScopeToken,
-            ])
+                ..
+            ] && context.Arguments.Count is 6 or 7)
         {
-            var classroomReviewScope = ClassroomApplyScopes.Parse(classroomReviewScopeToken);
-            var plan = await CreateClassroomPhonePlanAsync(
-                context,
-                cucm,
-                classroomReviewPhoneName,
-                classroomReviewUserId,
-                classroomReviewBuildingCode,
-                classroomReviewRoomNumber,
-                classroomReviewScope,
-                sharedRoom: classroomReviewScopeToken == "shared");
-            var reviewRows = plan.Changes
-                .Select(change => new ModuleTableRow(
-                    change.Key,
-                    [change.Field, change.Current, change.Target, ClassroomReview.FormatAction(change)]))
-                .Append(new ModuleTableRow(
-                    "save",
-                    ["Save all changes", "Reviewed state", "Apply required operations", "Save"],
-                    ClassroomWorkflowNavigation.Save(plan)))
-                .ToArray();
-            return ModuleCommandResult.Render(new ModuleTableResponse(
-                $"Review classroom template for {classroomReviewPhoneName} " +
-                    $"({ClassroomApplyScopes.Describe(classroomReviewScope)})",
-                ["FIELD", "CURRENT", "TARGET", "ACTION"],
-                reviewRows,
-                SubmitMode: ModuleTableSubmitMode.Save,
-                QuickActions: plan.UserLine is null ? [] :
-                [
-                    new ModuleQuickAction(
-                        "F1",
-                        "Remove unspecified lines",
-                        [
-                            "phones", "classroom-unmanaged-lines", classroomReviewPhoneName,
-                            plan.UserLine.Index.ToString(), plan.RoomLine.Index.ToString(),
-                        ]),
-                ]));
+            return ModuleCommandResult.Render(await CreateClassroomReviewResponseAsync(
+                context, cucm, classroomReviewPhoneName, classroomReviewUserId, classroomReviewBuildingCode,
+                classroomReviewRoomNumber, classroomReviewScopeToken,
+                context.Arguments.Count == 7 ? Normalize(context.Arguments[6]) : null));
         }
         if (context.Arguments is
             [
@@ -2774,9 +2812,11 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
             [
                 "classroom-apply", var classroomApplyPhoneName, var classroomApplyUserId,
                 var classroomApplyBuildingCode, var classroomApplyRoomNumber, var classroomApplyScopeToken,
-                var reviewedFingerprint,
-            ])
+                var reviewedFingerprint, ..
+            ] && context.Arguments.Count is 7 or 8)
         {
+            // Direct (non-interactive) apply never prompts: CreateClassroomPhonePlanAsync fails with an
+            // actionable error naming the building when no device CSS resolves.
             var plan = await CreateClassroomPhonePlanAsync(
                 context,
                 cucm,
@@ -2785,7 +2825,9 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 classroomApplyBuildingCode,
                 classroomApplyRoomNumber,
                 ClassroomApplyScopes.Parse(classroomApplyScopeToken),
-                sharedRoom: classroomApplyScopeToken == "shared");
+                sharedRoom: classroomApplyScopeToken == "shared",
+                selectedDeviceCallingSearchSpace:
+                    context.Arguments.Count == 8 ? Normalize(context.Arguments[7]) : null);
             if (!plan.Fingerprint.Equals(reviewedFingerprint, StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
@@ -3450,12 +3492,23 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
             var uuid = await cucm.AddPhoneAsync(
                 createState.ToCreateRequest(),
                 context.CancellationToken);
+            string addDeviceCssNote;
+            try
+            {
+                addDeviceCssNote = await ApplyDeviceCallingSearchSpaceForDevicePoolAsync(
+                    context, cucm, createState.Name, createState.ToCreateRequest().DevicePoolName);
+            }
+            catch (Exception cssException) when (cssException is not OperationCanceledException)
+            {
+                addDeviceCssNote = $" WARNING: could not set the device calling search space: {cssException.Message}";
+            }
             var addComposedDescription = await ComposeAndApplyPhoneDescriptionAsync(
                 context, cucm, createState.Name, createState.Description, context.CancellationToken);
             return ModuleCommandResult.Ok(
                 $"Created phone '{createState.Name}'" +
                 (string.IsNullOrWhiteSpace(uuid) ? "." : $" ({uuid}).") +
                 $" Description: '{addComposedDescription}'." +
+                addDeviceCssNote +
                 $" Use 'phones select {createState.Name}' -> Numbers to assign its lines/DNs.");
         }
         if (context.Arguments is ["edit", var editPhoneName])
@@ -3612,10 +3665,16 @@ static async ValueTask<ModuleCommandOutcome> PhonesAsync(ModuleContext context)
                 Normalize(updateOwnerRaw),
                 context.CancellationToken,
                 Normalize(updateTemplateRaw));
+            // A device pool change moves the phone to another building, so re-resolve its device CSS.
+            var updateDeviceCssNote = Normalize(updateDevicePoolRaw) is { } updatedDevicePool
+                ? await ApplyDeviceCallingSearchSpaceForDevicePoolAsync(
+                    context, cucm, updatePhoneName, updatedDevicePool)
+                : string.Empty;
             var updateComposedDescription = await ComposeAndApplyPhoneDescriptionAsync(
                 context, cucm, updatePhoneName, Normalize(updateDescriptionRaw), context.CancellationToken);
             return ModuleCommandResult.Ok(
-                $"Updated phone '{updatePhoneName}'. Description: '{updateComposedDescription}'.");
+                $"Updated phone '{updatePhoneName}'. Description: '{updateComposedDescription}'." +
+                updateDeviceCssNote);
         }
 
         return ModuleCommandResult.Fail(
@@ -4265,7 +4324,8 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
     string buildingCode,
     string roomNumber,
     ClassroomApplyScope scope = ClassroomApplyScope.Both,
-    bool sharedRoom = false)
+    bool sharedRoom = false,
+    string? selectedDeviceCallingSearchSpace = null)
 {
     var buildingPatterns = await RequireBuildingPatternsAsync(context);
     var buildingPattern = await ClassroomAllCallResolver.ResolveAsync(
@@ -4282,6 +4342,13 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
     var compliancePolicies = PhoneConfigurationChecks.ParseTemplateCompliancePolicies(
         context.Configuration.GetValueOrDefault("template-compliance-policies") ?? "{}");
     var phone = await RequirePhoneAsync(cucm, phoneName, context.CancellationToken);
+    var deviceCallingSearchSpace = PhoneDeviceCallingSearchSpace.Resolve(
+        buildingPattern,
+        await LoadModuleDefaultsAsync(context),
+        selectedDeviceCallingSearchSpace) ??
+        throw new InvalidOperationException(PhoneDeviceCallingSearchSpace.MissingMessage(buildingCode));
+    var currentDeviceCallingSearchSpace = await PhoneDeviceCallingSearchSpace.GetAsync(
+        cucm, phoneName, context.CancellationToken);
     if (sharedRoom)
     {
         if (userId != ClassroomWorkflowNavigation.SharedRoomIdentity)
@@ -4303,7 +4370,9 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
         return ClassroomPhonePlanner.Create(new ClassroomPhonePlanInput(
             phone, null, null, false, null, sharedRoomDirectoryNumber, null,
             buildingPatterns, compliancePolicies, buildingCode, roomNumber,
-            sharedRoomLineTemplate, null, scope, SharedRoom: true));
+            sharedRoomLineTemplate, null, scope, SharedRoom: true,
+            DeviceCallingSearchSpace: deviceCallingSearchSpace,
+            CurrentDeviceCallingSearchSpaceName: currentDeviceCallingSearchSpace));
     }
     var layout = ClassroomPhonePlanner.ResolveTemplateLayout(
         buildingPattern.PhoneTemplateName ?? phone.PhoneTemplateName,
@@ -4332,8 +4401,9 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
         Description = userDidSelection.Did.Description ??
             $"{userDidDefaults.DescriptionPrefix ?? "User DID"} " +
             userDidSelection.Did.Pattern,
-        CallingSearchSpaceName = Normalize(buildingPattern.UserCallingSearchSpaceName) ??
-            userDirectoryNumber?.CallingSearchSpaceName ??
+        // The building CSS is applied to the phone device (see deviceCallingSearchSpace), never
+        // to the user DN; the DN keeps its existing/inventory/global-default CSS.
+        CallingSearchSpaceName = userDirectoryNumber?.CallingSearchSpaceName ??
             userDidSelection.Did.CallingSearchSpaceName ??
             Normalize(userDidDefaults.CallingSearchSpace),
         VoiceMailProfileName = userDirectoryNumber?.VoiceMailProfileName ??
@@ -4374,7 +4444,125 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
         scope,
         userForwardCss,
         userCssActivationPolicy,
-        userNoAnswerRingDuration));
+        userNoAnswerRingDuration,
+        DeviceCallingSearchSpace: deviceCallingSearchSpace,
+        CurrentDeviceCallingSearchSpaceName: currentDeviceCallingSearchSpace));
+}
+
+static async Task<ModuleResponse> CreateClassroomReviewResponseAsync(
+    ModuleContext context,
+    CucmService cucm,
+    string phoneName,
+    string userId,
+    string buildingCode,
+    string roomNumber,
+    string scopeToken,
+    string? selectedDeviceCallingSearchSpace)
+{
+    var scope = ClassroomApplyScopes.Parse(scopeToken);
+    var building = RequireBuildingPattern(await RequireBuildingPatternsAsync(context), buildingCode);
+    if (PhoneDeviceCallingSearchSpace.Resolve(
+        building,
+        await LoadModuleDefaultsAsync(context),
+        selectedDeviceCallingSearchSpace) is null)
+    {
+        // Interactive review: prompt with the live CSS selector instead of applying no device CSS.
+        var rows = new List<ModuleTableRow>();
+        foreach (var css in await new CucmResourceQueryService(cucm).ListCallingSearchSpacesAsync(
+            context.CancellationToken))
+        {
+            rows.Add(new ModuleTableRow(
+                css.Uuid ?? $"calling-search-space:{css.Name}",
+                [css.Name, Clean(css.Description)],
+                ClassroomWorkflowNavigation.DeviceCallingSearchSpaceChoice(
+                    phoneName, userId, buildingCode, roomNumber, scopeToken, css.Name)));
+        }
+        return new ModuleTableResponse(
+            $"Building {buildingCode} has no device calling search space - select one for {phoneName}",
+            ["CALLING SEARCH SPACE", "DESCRIPTION"],
+            rows);
+    }
+    var plan = await CreateClassroomPhonePlanAsync(
+        context,
+        cucm,
+        phoneName,
+        userId,
+        buildingCode,
+        roomNumber,
+        scope,
+        sharedRoom: scopeToken == "shared",
+        selectedDeviceCallingSearchSpace: selectedDeviceCallingSearchSpace);
+    var reviewRows = plan.Changes
+        .Select(change => new ModuleTableRow(
+            change.Key,
+            [change.Field, change.Current, change.Target, ClassroomReview.FormatAction(change)]))
+        .Append(new ModuleTableRow(
+            "save",
+            ["Save all changes", "Reviewed state", "Apply required operations", "Save"],
+            ClassroomWorkflowNavigation.Save(plan)))
+        .ToArray();
+    return new ModuleTableResponse(
+        $"Review classroom template for {phoneName} " +
+            $"({ClassroomApplyScopes.Describe(scope)})",
+        ["FIELD", "CURRENT", "TARGET", "ACTION"],
+        reviewRows,
+        SubmitMode: ModuleTableSubmitMode.Save,
+        QuickActions: plan.UserLine is null ? [] :
+        [
+            new ModuleQuickAction(
+                "F1",
+                "Remove unspecified lines",
+                [
+                    "phones", "classroom-unmanaged-lines", phoneName,
+                    plan.UserLine.Index.ToString(), plan.RoomLine.Index.ToString(),
+                ]),
+        ]);
+}
+
+static async Task SaveBuildingDeviceCallingSearchSpaceAsync(
+    ModuleContext context,
+    string buildingCode,
+    string callingSearchSpaceName)
+{
+    var store = new BuildingProfileStore(context.DataDirectory);
+    var profiles = (await store.LoadEffectiveAsync(
+        context.Configuration.GetValueOrDefault("building-patterns"),
+        context.CancellationToken)).ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value,
+            StringComparer.OrdinalIgnoreCase);
+    var profile = RequireBuildingPattern(profiles, buildingCode);
+    profiles[buildingCode] = profile with { DeviceCallingSearchSpaceName = callingSearchSpaceName.Trim() };
+    await store.ReplaceAsync(profiles, context.CancellationToken);
+}
+
+// Non-template phone writes (provision/add/edit with a device pool): when the phone's device pool maps
+// to exactly one building, set the resolved building/default device CSS on the device. Returns a
+// sentence for the command output; never silent when nothing could be applied.
+static async Task<string> ApplyDeviceCallingSearchSpaceForDevicePoolAsync(
+    ModuleContext context,
+    CucmService cucm,
+    string phoneName,
+    string? devicePoolName)
+{
+    var buildingPatterns = await LoadBuildingPatternsAsync(context);
+    var buildingCodes = PhoneConfigurationChecks.FindBuildingCodesForDevicePool(buildingPatterns, devicePoolName);
+    if (buildingCodes.Count != 1)
+    {
+        return $" Device calling search space not set: device pool '{Clean(devicePoolName)}' does not map " +
+            "to exactly one building profile ('vt cucm configure' > Buildings); apply the classroom " +
+            "template to set it.";
+    }
+    var buildingCode = buildingCodes[0];
+    var resolution = PhoneDeviceCallingSearchSpace.Resolve(
+        buildingPatterns[buildingCode],
+        await LoadModuleDefaultsAsync(context));
+    if (resolution is null)
+    {
+        return " Device calling search space not set. " + PhoneDeviceCallingSearchSpace.MissingMessage(buildingCode);
+    }
+    await PhoneDeviceCallingSearchSpace.SetAsync(cucm, phoneName, resolution.Name, context.CancellationToken);
+    return $" Device calling search space: '{resolution.Name}' ({resolution.Describe(buildingCode)}).";
 }
 
 static string RequireModuleDefault(string? value, string key) =>

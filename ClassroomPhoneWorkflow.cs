@@ -67,6 +67,46 @@ internal static class ClassroomWorkflowNavigation
             "phones", "classroom-apply", plan.PhoneName, plan.UserId, plan.BuildingCode,
             plan.RoomNumber, plan.UserLine is null ? "shared" : ClassroomApplyScopes.ToToken(plan.Scope),
             plan.Fingerprint,
+            .. plan.DeviceCallingSearchSpaceSource == DeviceCallingSearchSpaceSource.Selected
+                ? new[] { plan.DeviceCallingSearchSpaceName! }
+                : [],
+        ];
+
+    // Review with a device CSS chosen interactively for this apply only (not saved to the building).
+    internal static IReadOnlyList<string> ReviewWithDeviceCallingSearchSpace(
+        string phoneName,
+        string userId,
+        string buildingCode,
+        string roomNumber,
+        string scopeToken,
+        string deviceCallingSearchSpaceName) =>
+        [
+            "phones", "classroom-review", phoneName, userId, buildingCode, roomNumber, scopeToken,
+            deviceCallingSearchSpaceName,
+        ];
+
+    internal static IReadOnlyList<string> DeviceCallingSearchSpaceChoice(
+        string phoneName,
+        string userId,
+        string buildingCode,
+        string roomNumber,
+        string scopeToken,
+        string deviceCallingSearchSpaceName) =>
+        [
+            "phones", "classroom-device-css-choice", phoneName, userId, buildingCode, roomNumber,
+            scopeToken, deviceCallingSearchSpaceName,
+        ];
+
+    internal static IReadOnlyList<string> SaveDeviceCallingSearchSpace(
+        string phoneName,
+        string userId,
+        string buildingCode,
+        string roomNumber,
+        string scopeToken,
+        string deviceCallingSearchSpaceName) =>
+        [
+            "phones", "classroom-device-css-save", phoneName, userId, buildingCode, roomNumber,
+            scopeToken, deviceCallingSearchSpaceName,
         ];
 }
 
@@ -195,7 +235,10 @@ internal sealed record ClassroomPhonePlan(
     bool RemovePreviousOwnerAssociation,
     bool UpdateDescription,
     bool RecordLocalAssignment,
-    IReadOnlyList<ClassroomPhoneChange> Changes)
+    IReadOnlyList<ClassroomPhoneChange> Changes,
+    string? DeviceCallingSearchSpaceName = null,
+    DeviceCallingSearchSpaceSource? DeviceCallingSearchSpaceSource = null,
+    bool UpdateDeviceCallingSearchSpace = false)
 {
     internal string Fingerprint => ClassroomPhonePlanner.CreateFingerprint(this);
 }
@@ -218,7 +261,11 @@ internal sealed record ClassroomPhonePlanInput(
     string? UserForwardCallingSearchSpaceName = null,
     string? UserCallingSearchSpaceActivationPolicy = null,
     int? UserNoAnswerRingDurationSeconds = null,
-    bool SharedRoom = false);
+    bool SharedRoom = false,
+    // Resolved building > module default > one-time selection; required (the planner refuses to
+    // produce a plan without it rather than silently leaving the phone's device CSS unmanaged).
+    DeviceCallingSearchSpaceResolution? DeviceCallingSearchSpace = null,
+    string? CurrentDeviceCallingSearchSpaceName = null);
 
 internal static class ClassroomAllCallResolver
 {
@@ -357,6 +404,9 @@ internal static class ClassroomPhonePlanner
             throw new InvalidOperationException(
                 $"Location '{input.BuildingCode}' must define 'locationName' in its building profile " +
                 "to use the classroom workflow.");
+        var deviceCallingSearchSpace = input.DeviceCallingSearchSpace ??
+            throw new InvalidOperationException(
+                PhoneDeviceCallingSearchSpace.MissingMessage(input.BuildingCode));
         var mappedBuildings = PhoneConfigurationChecks.FindBuildingCodesForDevicePool(
             input.BuildingPatterns,
             devicePoolName);
@@ -526,6 +576,9 @@ internal static class ClassroomPhonePlanner
             !EqualsValue(input.Phone.DevicePoolName, devicePoolName) ||
             !EqualsValue(input.Phone.LocationName, locationName) ||
             !EqualsValue(input.Phone.PhoneTemplateName, layout.PhoneTemplateName);
+        var updateDeviceCallingSearchSpace = !EqualsValue(
+            input.CurrentDeviceCallingSearchSpaceName,
+            deviceCallingSearchSpace.Name);
         var updateDescription = !string.Equals(
             input.Phone.Description,
             description,
@@ -582,7 +635,8 @@ internal static class ClassroomPhonePlanner
             input.UserDidUsesInventoryFallback,
             recordLocalAssignment,
             allCallSpeedDial,
-            layout.SpeedDialButtonIndex is not null && Normalize(buildingPattern.AllCallNumber) is null);
+            layout.SpeedDialButtonIndex is not null && Normalize(buildingPattern.AllCallNumber) is null,
+            deviceCallingSearchSpace);
         return new ClassroomPhonePlan(
             phoneName,
             userId,
@@ -605,7 +659,10 @@ internal static class ClassroomPhonePlanner
             removePreviousOwnerAssociation,
             updateDescription,
             recordLocalAssignment,
-            changes);
+            changes,
+            deviceCallingSearchSpace.Name,
+            deviceCallingSearchSpace.Source,
+            updateDeviceCallingSearchSpace);
     }
 
     internal static string CreateFingerprint(ClassroomPhonePlan plan)
@@ -745,7 +802,8 @@ internal static class ClassroomPhonePlanner
         bool userDidUsesInventoryFallback,
         bool recordLocalAssignment,
         ClassroomSpeedDialPlan? allCallSpeedDial,
-        bool allCallNotConfigured)
+        bool allCallNotConfigured,
+        DeviceCallingSearchSpaceResolution deviceCallingSearchSpace)
     {
         var roomCurrent = input.Phone.Lines.FirstOrDefault(line => line.Index == roomLine.Index);
         var userCurrent = userLine is null ? null :
@@ -756,6 +814,12 @@ internal static class ClassroomPhonePlanner
             Change("phone.location", "Location", input.Phone.LocationName, locationName, "Update"),
             Change("phone.button-template", "Phone button template", input.Phone.PhoneTemplateName,
                 layout.PhoneTemplateName, "Update"),
+            Change(
+                "phone.device-css",
+                $"Device calling search space ({deviceCallingSearchSpace.Describe(input.BuildingCode)})",
+                input.CurrentDeviceCallingSearchSpaceName,
+                deviceCallingSearchSpace.Name,
+                "Update"),
             Change("room.dn", $"Room line {roomLine.Index} DN", roomCurrent?.Pattern,
                 roomLine.Pattern, roomLine.CreateDirectoryNumber ? "Create and assign" : "Assign", includeRoom),
             Change("room.partition", "Room partition", roomCurrent?.RoutePartitionName,
@@ -1164,6 +1228,8 @@ internal interface IClassroomPhoneWriter
 {
     Task UpdatePhoneProfileAsync(ClassroomPhonePlan plan, CancellationToken cancellationToken);
 
+    Task UpdateDeviceCallingSearchSpaceAsync(ClassroomPhonePlan plan, CancellationToken cancellationToken);
+
     Task CreateDirectoryNumberAsync(ClassroomLinePlan line, CancellationToken cancellationToken);
 
     Task UpdateLineAppearancesAsync(ClassroomPhonePlan plan, CancellationToken cancellationToken);
@@ -1234,6 +1300,14 @@ internal static class ClassroomPhoneExecutor
             await ExecuteAsync(
                 "phone-profile",
                 ct => writer.UpdatePhoneProfileAsync(plan, ct),
+                completed,
+                cancellationToken);
+        }
+        if (plan.UpdateDeviceCallingSearchSpace)
+        {
+            await ExecuteAsync(
+                "phone-device-css",
+                ct => writer.UpdateDeviceCallingSearchSpaceAsync(plan, ct),
                 completed,
                 cancellationToken);
         }
@@ -1386,6 +1460,17 @@ internal sealed class CucmClassroomPhoneWriter(
             cancellationToken,
             plan.PhoneTemplateName,
             plan.LocationName);
+
+    public Task UpdateDeviceCallingSearchSpaceAsync(
+        ClassroomPhonePlan plan,
+        CancellationToken cancellationToken) =>
+        PhoneDeviceCallingSearchSpace.SetAsync(
+            cucm,
+            plan.PhoneName,
+            plan.DeviceCallingSearchSpaceName ??
+                throw new InvalidOperationException(
+                    PhoneDeviceCallingSearchSpace.MissingMessage(plan.BuildingCode)),
+            cancellationToken);
 
     public async Task CreateDirectoryNumberAsync(
         ClassroomLinePlan line,

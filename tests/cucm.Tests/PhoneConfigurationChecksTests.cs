@@ -14,7 +14,7 @@ public sealed class PhoneConfigurationChecksTests
                 "locationName": "PHS",
                 "allCallNumber": "#9000",
                 "allCallRoutePartitionName": "Local",
-                "userCallingSearchSpaceName": "HS_Internal_Local_231_FAC"
+                "deviceCallingSearchSpaceName": "HS_Internal_Local_231_FAC"
               }
             }
             """);
@@ -27,7 +27,7 @@ public sealed class PhoneConfigurationChecksTests
         Assert.Equal("PHS", building.LocationName);
         Assert.Equal("#9000", building.AllCallNumber);
         Assert.Equal("Local", building.AllCallRoutePartitionName);
-        Assert.Equal("HS_Internal_Local_231_FAC", building.UserCallingSearchSpaceName);
+        Assert.Equal("HS_Internal_Local_231_FAC", building.DeviceCallingSearchSpaceName);
     }
 
     [Fact]

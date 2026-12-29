@@ -149,7 +149,7 @@ internal sealed class BuildingProfileStore(string dataDirectory)
                     ReadString(property.Value, "allCallNumber"),
                     ReadString(property.Value, "locationName"),
                     ReadString(property.Value, "allCallRoutePartitionName"),
-                    ReadString(property.Value, "userCallingSearchSpaceName")));
+                    PhoneConfigurationChecks.ReadDeviceCallingSearchSpace(property.Value)));
             }
             Validate(profiles);
             return profiles;
@@ -202,7 +202,10 @@ internal sealed class BuildingProfileStore(string dataDirectory)
                     WriteOptional(writer, "roomExternalPhoneNumberMask", profile.RoomExternalPhoneNumberMask);
                     WriteOptional(writer, "allCallNumber", profile.AllCallNumber);
                     WriteOptional(writer, "allCallRoutePartitionName", profile.AllCallRoutePartitionName);
-                    WriteOptional(writer, "userCallingSearchSpaceName", profile.UserCallingSearchSpaceName);
+                    WriteOptional(
+                        writer,
+                        PhoneConfigurationChecks.DeviceCallingSearchSpaceProperty,
+                        profile.DeviceCallingSearchSpaceName);
                     writer.WriteEndObject();
                 }
                 writer.WriteEndObject();
@@ -269,7 +272,7 @@ internal sealed class BuildingProfileStore(string dataDirectory)
             NormalizeValue(profile.AllCallNumber),
             NormalizeValue(profile.LocationName),
             NormalizeValue(profile.AllCallRoutePartitionName),
-            NormalizeValue(profile.UserCallingSearchSpaceName));
+            NormalizeValue(profile.DeviceCallingSearchSpaceName));
     }
 
     private static void Validate(IReadOnlyDictionary<string, BuildingPattern> profiles)

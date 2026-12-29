@@ -1,4 +1,4 @@
-version: "0.12.2"
+version: "0.12.3"
 vt_version: "2.1.0"
 project_file: "cucm.csproj"
 dependencies:
