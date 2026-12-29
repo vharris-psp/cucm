@@ -41,7 +41,8 @@ internal sealed record BuildingPattern(
     string? RoomExternalPhoneNumberMask = null,
     string? AllCallNumber = null,
     string? LocationName = null,
-    string? AllCallRoutePartitionName = null);
+    string? AllCallRoutePartitionName = null,
+    string? UserCallingSearchSpaceName = null);
 
 internal enum TemplateComplianceSlotKind
 {
@@ -279,7 +280,8 @@ internal static class PhoneConfigurationChecks
                     ReadString(property.Value, "roomExternalPhoneNumberMask"),
                     ReadString(property.Value, "allCallNumber"),
                     ReadString(property.Value, "locationName"),
-                    ReadString(property.Value, "allCallRoutePartitionName"));
+                    ReadString(property.Value, "allCallRoutePartitionName"),
+                    ReadString(property.Value, "userCallingSearchSpaceName"));
             }
             return patterns;
         }

@@ -18,7 +18,8 @@ public sealed class BuildingProfileStoreTests : IDisposable
                 " CentralElem_SRST ",
                 AllCallNumber: " #9000 ",
                 LocationName: " CE ",
-                AllCallRoutePartitionName: " Local "));
+                AllCallRoutePartitionName: " Local ",
+                UserCallingSearchSpaceName: " HS_Internal_Local_231_FAC "));
 
         var profiles = await store.LoadAsync();
         var profile = Assert.Single(profiles).Value;
@@ -29,6 +30,7 @@ public sealed class BuildingProfileStoreTests : IDisposable
         Assert.Equal("CE", profile.LocationName);
         Assert.Equal("#9000", profile.AllCallNumber);
         Assert.Equal("Local", profile.AllCallRoutePartitionName);
+        Assert.Equal("HS_Internal_Local_231_FAC", profile.UserCallingSearchSpaceName);
         Assert.True(store.Exists);
     }
 

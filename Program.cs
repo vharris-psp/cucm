@@ -4332,7 +4332,8 @@ static async Task<ClassroomPhonePlan> CreateClassroomPhonePlanAsync(
         Description = userDidSelection.Did.Description ??
             $"{userDidDefaults.DescriptionPrefix ?? "User DID"} " +
             userDidSelection.Did.Pattern,
-        CallingSearchSpaceName = userDirectoryNumber?.CallingSearchSpaceName ??
+        CallingSearchSpaceName = Normalize(buildingPattern.UserCallingSearchSpaceName) ??
+            userDirectoryNumber?.CallingSearchSpaceName ??
             userDidSelection.Did.CallingSearchSpaceName ??
             Normalize(userDidDefaults.CallingSearchSpace),
         VoiceMailProfileName = userDirectoryNumber?.VoiceMailProfileName ??
